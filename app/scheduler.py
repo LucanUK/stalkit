@@ -99,9 +99,19 @@ def run_watch(watch_id: str, manual: bool = False, dry_run: bool = False) -> Dic
         items = get_client().search_watch(w, hidden_keywords=[], dry_run=dry_run)
         summary["total_seen"] = len(items)
         hidden_kws = w.get("hidden_keywords") or []
+        found_new: list[str] = []
+        found_resurfaced: list[str] = []
         for it in items:
             result = db.upsert_item(watch_id, it, hidden_keywords=hidden_kws)
             summary[result] = summary.get(result, 0) + 1
+            if result == "new":
+                found_new.append(it["item_id"])
+            elif result == "resurfaced":
+                found_resurfaced.append(it["item_id"])
+        # Remember exactly which items this run found (for per-run CSV export).
+        if run_id is not None:
+            db.record_run_items(run_id, found_new, "new")
+            db.record_run_items(run_id, found_resurfaced, "resurfaced")
         if not dry_run:
             db.update_watch(watch_id, {"last_run_at": summary["started_at"]})
         summary["hidden_keywords"] = hidden_kws

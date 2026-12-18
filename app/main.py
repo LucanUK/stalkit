@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+import csv
+import io
 import logging
 import threading
 import uuid
@@ -11,7 +13,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -332,6 +334,80 @@ def item_action(item_id: str, body: ItemAction) -> Dict[str, Any]:
 @app.get("/api/runs")
 def list_runs(watch_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
     return dbmod.get_db().list_runs(watch_id=watch_id, limit=min(limit, 500))
+
+
+CSV_COLUMNS = [
+    ("watch", "watch_keyword"),
+    ("found_in_run", "found_kind"),
+    ("title", "title"),
+    ("item_id", "item_id"),
+    ("price", "price"),
+    ("currency", "currency"),
+    ("price_inc_shipping", None),
+    ("shipping", None),
+    ("condition", "condition"),
+    ("best_offer", "best_offer"),
+    ("seller", "seller_name"),
+    ("seller_rating_pct", "seller_rating"),
+    ("location", "location"),
+    ("times_seen", "listings_count"),
+    ("item_status", "status"),
+    ("first_seen_utc", "first_seen_at"),
+    ("last_seen_utc", "last_seen_at"),
+    ("run_started_utc", None),
+    ("url", "item_url"),
+    ("image_url", "image_url"),
+]
+
+
+@app.get("/api/runs/{run_id}/items.csv")
+def run_items_csv(run_id: int) -> Response:
+    """Download the items a run found (new + resurfaced) as a CSV."""
+    db = dbmod.get_db()
+    run = db.get_run(run_id)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    items = db.run_found_items(run_id)
+
+    def fmt(v: Any) -> Any:
+        if v is None or v == "":
+            return ""
+        if isinstance(v, float):
+            return f"{v:g}"
+        return v
+
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([c[0] for c in CSV_COLUMNS])
+    for it in items:
+        price = it.get("price")
+        ship = it.get("shipping_cost") or 0.0
+        total = (price + ship) if isinstance(price, (int, float)) else None
+        row = []
+        for name, key in CSV_COLUMNS:
+            if name == "price_inc_shipping":
+                row.append(fmt(total))
+            elif name == "shipping":
+                row.append("free" if it.get("shipping_free") else fmt(ship))
+            elif name == "run_started_utc":
+                row.append(run.get("started_at") or "")
+            elif name == "found_in_run":
+                row.append(f"run {run_id}: {fmt(it.get('found_kind'))}")
+            elif name == "best_offer":
+                row.append("yes" if it.get("best_offer") else "no")
+            else:
+                row.append(fmt(it.get(key)))
+        w.writerow(row)
+
+    watch = db.get_watch(run["watch_id"])
+    safe_kw = (watch.get("keyword") if watch else "watch") or "watch"
+    safe_kw = str(safe_kw).replace(" ", "_")[:40]
+    fname = f"stalkit-run-{run_id}-{safe_kw}-{(run.get('started_at') or 'unknown').replace('T', '-').rstrip('Z')}.csv"
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @app.get("/api/stats")

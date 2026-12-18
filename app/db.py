@@ -74,6 +74,17 @@ CREATE TABLE IF NOT EXISTS runs (
 
 CREATE INDEX IF NOT EXISTS idx_runs_watch ON runs(watch_id, started_at);
 
+-- Which items each run found (new / resurfaced) — powers per-run CSV export.
+-- Older runs have no rows here; the export falls back to first_seen_at.
+CREATE TABLE IF NOT EXISTS run_items (
+    run_id    INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    item_id   TEXT NOT NULL REFERENCES items(item_id) ON DELETE CASCADE,
+    kind      TEXT NOT NULL,   -- new | resurfaced
+    PRIMARY KEY (run_id, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_items_run ON run_items(run_id);
+
 -- Simple key/value store (e.g. the eBay refresh token captured via the
 -- in-app "Connect eBay" OAuth flow, which may not be in .env).
 CREATE TABLE IF NOT EXISTS settings (
@@ -424,6 +435,55 @@ class DB:
     def get_run(self, run_id: int) -> Optional[Dict[str, Any]]:
         row = self._conn().execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
         return dict(row) if row else None
+
+    def record_run_items(self, run_id: int, item_ids: List[str], kind: str) -> None:
+        """Attach the items a run found ('new' or 'resurfaced') to that run."""
+        if not item_ids:
+            return
+        with self._conn() as conn:
+            conn.executemany(
+                "INSERT OR IGNORE INTO run_items (run_id, item_id, kind) VALUES (?,?,?)",
+                [(run_id, iid, kind) for iid in item_ids],
+            )
+
+    def run_found_items(self, run_id: int) -> List[Dict[str, Any]]:
+        """Items a run found, with full item + watch details.
+
+        Prefers the run_items table; for runs that predate it, falls back to
+        items first seen during the run's time window (so old runs can still
+        be exported to CSV).
+        """
+        run = self.get_run(run_id)
+        if run is None:
+            return []
+        conn = self._conn()
+        recorded = conn.execute(
+            "SELECT item_id, kind FROM run_items WHERE run_id=?", (run_id,)
+        ).fetchall()
+        if recorded:
+            kinds = {r["item_id"]: r["kind"] for r in recorded}
+            ids = list(kinds)
+            marks = ",".join("?" * len(ids))
+            rows = conn.execute(
+                f"""SELECT i.*, w.keyword AS watch_keyword, w.status AS watch_status
+                    FROM items i JOIN watches w ON w.id=i.watch_id
+                    WHERE i.item_id IN ({marks})
+                    ORDER BY i.first_seen_at ASC, i.price ASC""",
+                ids,
+            ).fetchall()
+        else:
+            kinds = {}
+            rows = conn.execute(
+                """SELECT i.*, w.keyword AS watch_keyword, w.status AS watch_status
+                    FROM items i JOIN watches w ON w.id=i.watch_id
+                    WHERE i.watch_id=? AND i.first_seen_at >= ? AND i.first_seen_at <= ?
+                    ORDER BY i.first_seen_at ASC, i.price ASC""",
+                (run["watch_id"], run["started_at"], run["finished_at"] or run["started_at"]),
+            ).fetchall()
+        out = [dict(r) for r in rows]
+        for r in out:
+            r["found_kind"] = kinds.get(r["item_id"], "new")
+        return out
 
     # ---------------------------------------------------------------- settings
     def get_setting(self, key: str) -> Optional[str]:

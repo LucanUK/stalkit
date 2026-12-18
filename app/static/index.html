@@ -145,9 +145,9 @@
 
   <!-- ============ RUNS ============ -->
   <section id="tab-runs" hidden>
-    <div class="toolbar"><span class="muted" style="font-size:12px">Latest search runs</span></div>
+    <div class="toolbar"><span class="muted" style="font-size:12px">Latest search runs — CSV downloads the items each run found</span></div>
     <table id="runs-table"><thead><tr>
-      <th>When</th><th>Watch</th><th>Status</th><th>New</th><th>Seen</th><th>Error</th>
+      <th>When</th><th>Watch</th><th>Status</th><th>New</th><th>Seen</th><th>Export</th><th>Error</th>
     </tr></thead><tbody></tbody></table>
   </section>
 
@@ -570,12 +570,15 @@ $('#w-save').onclick = async () => {
 async function loadRuns(){
   const runs = await api.get('/api/runs?limit=100');
   const tb = document.querySelector('#runs-table tbody');
-  tb.innerHTML = runs.length ? '' : '<tr><td colspan="6" class="empty">No runs yet</td></tr>';
+  tb.innerHTML = runs.length ? '' : '<tr><td colspan="7" class="empty">No runs yet</td></tr>';
   for (const r of runs) {
     const tr = document.createElement('tr');
     const st = r.status==='done' ? '<span class="pill active">done</span>' : r.status==='running' ? '<span class="pill paused">running</span>' : `<span class="pill expired">${r.status}</span>`;
+    const exportable = r.status==='done' && (r.new_items > 0 || r.resurfaced > 0);
     tr.innerHTML = `<td class="muted">${fmtDate(r.started_at)}</td><td>${esc(r.keyword||'')}</td><td>${st}</td>
-      <td>${r.new_items}</td><td>${r.total_seen}</td><td class="muted" style="max-width:280px;overflow:hidden;text-overflow:ellipsis">${esc(r.error||'')}</td>`;
+      <td>${r.new_items}</td><td>${r.total_seen}</td>
+      <td>${exportable ? `<a href="/api/runs/${r.id}/items.csv" title="Download the items this run found" style="font-size:12px">CSV</a>` : '<span class="muted" style="font-size:12px">—</span>'}</td>
+      <td class="muted" style="max-width:280px;overflow:hidden;text-overflow:ellipsis">${esc(r.error||'')}</td>`;
     tb.appendChild(tr);
   }
 }
