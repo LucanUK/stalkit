@@ -1,0 +1,220 @@
+"""APScheduler wiring + the watch run itself."""
+from __future__ import annotations
+
+import logging
+import threading
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Optional
+
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.interval import IntervalTrigger
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
+
+from . import config
+from . import db as dbmod
+from .ebay_client import get_client
+
+log = logging.getLogger("scheduler")
+
+scheduler = BackgroundScheduler(timezone=timezone.utc, job_defaults={"coalesce": True, "max_instances": 1})
+_lock = threading.Lock()
+
+
+def parse_duration_ends(duration: str, created_at: Optional[str]) -> Optional[str]:
+    """Return the UTC ISO datetime at which the watch expires, or None for 'always'."""
+    if duration == "always":
+        return None
+    base = (
+        datetime.fromisoformat(created_at.replace("Z", "+00:00")) if created_at else datetime.now(timezone.utc)
+    )
+    days = {"day": 1, "week": 7, "month": 30}.get(duration)
+    if days is None:
+        return None
+    return (base + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def watch_schedule(w: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the stored schedule, with defaults applied."""
+    s = dict(w.get("schedule") or {})
+    s.setdefault("frequency", "hourly")
+    if s["frequency"] in ("hourly", "custom"):
+        s.setdefault("interval_minutes", config.DEFAULT_INTERVAL_MINUTES)
+    else:
+        s.setdefault("hour", 9)
+        s.setdefault("minute", 0)
+        if s["frequency"] == "weekly":
+            s.setdefault("day_of_week", "mon")
+    return s
+
+
+def _is_expired(w: Dict[str, Any]) -> bool:
+    if w.get("status") != "active":
+        return True
+    ends = w.get("duration_ends")
+    if ends:
+        try:
+            return datetime.now(timezone.utc) >= datetime.fromisoformat(ends.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    return False
+
+
+# ==================================================================== run
+def run_watch(watch_id: str, manual: bool = False, dry_run: bool = False) -> Dict[str, Any]:
+    """Execute one search for a watch. Returns a summary dict."""
+    db = dbmod.get_db()
+    w = db.get_watch(watch_id)
+    if w is None:
+        return {"error": "watch not found"}
+    if _is_expired(w) and not manual:
+        return {"skipped": "expired"}
+
+    summary = {
+        "watch_id": watch_id,
+        "started_at": db.now_iso(),
+        "new": 0,
+        "resurfaced": 0,
+        "updated": 0,
+        "skipped": 0,
+        "total_seen": 0,
+        "status": "done",
+        "error": None,
+    }
+
+    # Expired watches: mark visible items expired (duration ended), stop scheduling.
+    if _is_expired(w):
+        for it in db.list_items(watch_id=watch_id, status="active"):
+            db.expire_item(it["item_id"], db.now_iso())
+        db.update_watch(watch_id, {"status": "expired"})
+        unschedule_watch(watch_id)
+        summary["status"] = "expired"
+        return summary
+
+    run_id = None
+    if not dry_run:
+        run_id = db.start_run(watch_id, summary["started_at"])
+
+    try:
+        items = get_client().search_watch(w, hidden_keywords=[], dry_run=dry_run)
+        summary["total_seen"] = len(items)
+        hidden_kws = w.get("hidden_keywords") or []
+        for it in items:
+            result = db.upsert_item(watch_id, it, hidden_keywords=hidden_kws)
+            summary[result] = summary.get(result, 0) + 1
+        if not dry_run:
+            db.update_watch(watch_id, {"last_run_at": summary["started_at"]})
+        summary["hidden_keywords"] = hidden_kws
+    except Exception as e:  # noqa: BLE001
+        log.exception("watch %s run failed", watch_id)
+        summary["status"] = "error"
+        summary["error"] = str(e)[:500]
+    finally:
+        if run_id is not None:
+            db.finish_run(
+                run_id,
+                db.now_iso(),
+                "done" if summary["status"] == "done" else "error",
+                summary["new"],
+                summary["resurfaced"],
+                summary["total_seen"],
+                summary["error"],
+            )
+    return summary
+
+
+# ================================================================ scheduling
+def _job_id(watch_id: str) -> str:
+    return f"watch-{watch_id}"
+
+
+def build_trigger(w: Dict[str, Any]):
+    s = watch_schedule(w)
+    freq = s["frequency"]
+    if freq in ("hourly", "custom"):
+        minutes = max(1, int(s.get("interval_minutes", 60)))
+        return IntervalTrigger(minutes=minutes)
+    if freq == "daily":
+        return CronTrigger(hour=int(s.get("hour", 9)), minute=int(s.get("minute", 0)), timezone=timezone.utc)
+    if freq == "weekly":
+        return CronTrigger(
+            day_of_week=s.get("day_of_week", "mon"),
+            hour=int(s.get("hour", 9)),
+            minute=int(s.get("minute", 0)),
+            timezone=timezone.utc,
+        )
+    return IntervalTrigger(minutes=config.DEFAULT_INTERVAL_MINUTES)
+
+
+def schedule_watch(w: Dict[str, Any]) -> None:
+    """(Re)register a watch's job. No-op if the watch is not active."""
+    with _lock:
+        if not scheduler.running:
+            return
+        if _is_expired(w):
+            unschedule_watch(w["id"])
+            return
+        job_id = _job_id(w["id"])
+        if scheduler.get_job(job_id):
+            scheduler.remove_job(job_id)
+        scheduler.add_job(
+            run_watch,
+            trigger=build_trigger(w),
+            id=job_id,
+            args=[w["id"]],
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+        log.info("scheduled watch %s (%s)", w["id"], (w.get("schedule") or {}).get("frequency"))
+
+
+def unschedule_watch(watch_id: str) -> None:
+    with _lock:
+        job = scheduler.get_job(_job_id(watch_id))
+        if job:
+            scheduler.remove_job(job.id)
+            log.info("unscheduled watch %s", watch_id)
+
+
+def reevaluate_keyword_hidden(w: Dict[str, Any]) -> int:
+    """After hidden_keywords change: reclassify items that match vs. don't match."""
+    db = dbmod.get_db()
+    kws = w.get("hidden_keywords") or []
+    changed = 0
+    now = db.now_iso()
+    for it in db.list_items(watch_id=w["id"], status="all"):
+        matches = db.DB._kw_hidden(it["title"], kws)
+        if it["status"] == "new" and matches:
+            db.set_item_status(it["item_id"], "hidden", reason="keyword", when=now)
+            changed += 1
+        elif it["status"] == "hidden" and it["hidden_reason"] == "keyword" and not matches:
+            db.set_item_status(it["item_id"], "new", when=now)
+            changed += 1
+    if changed:
+        log.info("watch %s: %d items reclassified after keyword-filter change", w["id"], changed)
+    return changed
+
+
+def sync_all() -> None:
+    """Align jobs with the database (call on startup and after changes)."""
+    db = dbmod.get_db()
+    for w in db.list_watches():
+        if w["status"] == "active":
+            schedule_watch(w)
+        else:
+            unschedule_watch(w["id"])
+
+
+def start() -> None:
+    scheduler.start()
+    sync_all()
+    # Mark any watches whose duration already elapsed.
+    db = dbmod.get_db()
+    for w in db.list_watches():
+        if w["status"] == "active" and _is_expired(w):
+            run_watch(w["id"], manual=False)
+
+
+def stop() -> None:
+    if scheduler.running:
+        scheduler.shutdown(wait=False)

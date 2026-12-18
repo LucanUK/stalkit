@@ -1,0 +1,651 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StalkIt</title>
+<style>
+  :root{
+    --bg:#0f1115; --surface:#171a21; --surface2:#1e222b; --border:#2a2f3a;
+    --text:#e6e9ef; --muted:#8b93a3; --accent:#4f8cff; --accent2:#2f6fe0;
+    --green:#34c98e; --red:#ff6b6b; --amber:#f5b84c; --radius:10px;
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+  header{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--border);background:var(--surface);position:sticky;top:0;z-index:5}
+  header h1{font-size:17px;margin:0;font-weight:600}
+  header .sub{color:var(--muted);font-size:12px}
+  .spacer{flex:1}
+  .badge{font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--border);color:var(--muted)}
+  .badge.mock{color:var(--amber);border-color:var(--amber)}
+  .badge.ebay{color:var(--green);border-color:var(--green)}
+  nav{display:flex;gap:4px;padding:10px 20px 0;border-bottom:1px solid var(--border);background:var(--surface)}
+  nav button{background:none;border:none;color:var(--muted);padding:8px 14px;font-size:14px;cursor:pointer;border-bottom:2px solid transparent}
+  nav button.on{color:var(--text);border-bottom-color:var(--accent)}
+  nav button:hover{color:var(--text)}
+  main{padding:20px;max-width:1280px;margin:0 auto}
+  .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+  select,input[type=text],input[type=number],input[type=date]{
+    background:var(--surface2);border:1px solid var(--border);color:var(--text);
+    border-radius:8px;padding:7px 10px;font-size:13px;outline:none}
+  select:focus,input:focus{border-color:var(--accent)}
+  .btn{background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:8px;
+       padding:7px 13px;font-size:13px;cursor:pointer}
+  .btn:hover{border-color:var(--accent)}
+  .btn.primary{background:var(--accent2);border-color:var(--accent2);color:#fff}
+  .btn.primary:hover{background:var(--accent)}
+  .btn.danger{color:var(--red)}
+  .btn.small{padding:4px 9px;font-size:12px}
+  .btn.armed{background:var(--red);border-color:var(--red);color:#fff}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;
+        display:flex;flex-direction:column;position:relative}
+  .card .img{width:100%;aspect-ratio:1;object-fit:contain;background:#0a0c0f}
+  .card .body{padding:10px 12px;display:flex;flex-direction:column;gap:6px;flex:1}
+  .card .title{font-size:13px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+  .card .price{font-size:17px;font-weight:600}
+  .card .meta{color:var(--muted);font-size:11.5px;display:flex;flex-direction:column;gap:2px}
+  .card .actions{display:flex;gap:6px;margin-top:auto;padding-top:8px}
+  .chip{font-size:10.5px;padding:1px 7px;border-radius:99px;border:1px solid var(--border);color:var(--muted)}
+  .chip.new{color:var(--green);border-color:var(--green)}
+  .chip.hidden{color:var(--amber);border-color:var(--amber)}
+  .chip.expired{color:var(--red);border-color:var(--red)}
+  .chip.excluded{color:var(--red);border-color:var(--red);background:rgba(255,77,79,.08)}
+  .chip.free{color:var(--green);border-color:var(--green)}
+  .empty{color:var(--muted);padding:40px;text-align:center;grid-column:1/-1}
+  table{width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+  th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--border);font-size:13px}
+  th{background:var(--surface2);color:var(--muted);font-weight:500;font-size:12px}
+  tr:last-child td{border-bottom:none}
+  tr:hover td{background:rgba(255,255,255,.02)}
+  .watch-row{display:flex;align-items:center;gap:14px}
+  .watch-row .kw{font-weight:600;font-size:14px}
+  .watch-row .sched{color:var(--muted);font-size:12px}
+  .pill{font-size:11px;padding:2px 9px;border-radius:99px;border:1px solid var(--border);color:var(--muted)}
+  .pill.active{color:var(--green);border-color:var(--green)}
+  .pill.paused{color:var(--amber);border-color:var(--amber)}
+  .pill.expired{color:var(--red);border-color:var(--red)}
+  .modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:flex-start;justify-content:center;z-index:20;padding:40px 16px;overflow:auto}
+  .modal-bg.open{display:flex}
+  .modal{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px;width:100%;max-width:560px}
+  .modal h2{margin:0 0 16px;font-size:16px}
+  .frow{display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+  .frow label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);flex:1;min-width:120px}
+  .frow label span{font-size:11.5px}
+  .kws{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+  .kws .kw{background:var(--surface2);border:1px solid var(--border);border-radius:99px;padding:3px 10px;font-size:12px;display:flex;gap:7px;align-items:center}
+  .kws .kw b{cursor:pointer;color:var(--red);font-weight:600}
+  .hint{color:var(--muted);font-size:12px;line-height:1.5}
+  .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--surface2);
+         border:1px solid var(--border);border-radius:10px;padding:10px 18px;font-size:13px;z-index:50;display:none}
+  .toast.show{display:block}
+  .err{color:var(--red);font-size:12px;margin-top:6px}
+  .muted{color:var(--muted)}
+  .counters{display:flex;gap:14px;color:var(--muted);font-size:12px;align-items:center}
+  @media(max-width:640px){.grid{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}}
+</style>
+</head>
+<body>
+<header>
+  <h1>&#128269; StalkIt</h1>
+  <span class="sub">eBay keyword scheduler</span>
+  <span id="mode-badge" class="badge">…</span>
+  <span class="spacer"></span>
+  <select id="currency-sel" title="Default currency (sets default market for new watches)">
+    <option value="GBP">£ GBP</option>
+    <option value="USD">$ USD</option>
+  </select>
+  <span id="hdr-stats" class="counters"></span>
+</header>
+<nav>
+  <button data-tab="items" class="on">Items</button>
+  <button data-tab="watches">Watches</button>
+  <button data-tab="runs">History</button>
+  <button data-tab="settings">Settings</button>
+</nav>
+<main>
+  <!-- ============ ITEMS ============ -->
+  <section id="tab-items">
+    <div class="toolbar">
+      <select id="f-watch"></select>
+      <!-- status options kept in sync with state.status -->
+      <select id="f-status">
+        <option value="active">All active</option>
+        <option value="new">New only</option>
+        <option value="hidden">Hidden</option>
+        <option value="excluded">Excluded</option>
+      </select>
+      <input type="text" id="f-q" placeholder="Filter title…" style="width:180px">
+      <button class="btn small" id="f-refresh">&#8635; Refresh</button>
+      <span class="spacer"></span>
+      <span id="item-count" class="muted" style="font-size:12px"></span>
+      <span id="bulk-actions" style="display:flex;gap:8px;align-items:center">
+        <label style="display:flex;gap:5px;align-items:center;font-size:12px;color:var(--muted);cursor:pointer;white-space:nowrap" title="Select every item in the current view">
+          <input type="checkbox" id="bulk-selall"> Select all
+        </label>
+        <span id="sel-count" class="muted" style="font-size:12px;white-space:nowrap"></span>
+        <button class="btn small" id="bulk-hide" disabled>Hide selected</button>
+        <button class="btn small danger" id="bulk-exclude" disabled>Exclude forever</button>
+      </span>
+    </div>
+    <div class="grid" id="item-grid"></div>
+  </section>
+
+  <!-- ============ WATCHES ============ -->
+  <section id="tab-watches" hidden>
+    <div class="toolbar">
+      <button class="btn primary" id="w-add">+ New watch</button>
+      <span class="spacer"></span>
+      <span class="muted" style="font-size:12px">Schedules &amp; durations in UTC</span>
+    </div>
+    <div id="watch-list"></div>
+  </section>
+
+  <!-- ============ RUNS ============ -->
+  <section id="tab-runs" hidden>
+    <div class="toolbar"><span class="muted" style="font-size:12px">Latest search runs</span></div>
+    <table id="runs-table"><thead><tr>
+      <th>When</th><th>Watch</th><th>Status</th><th>New</th><th>Seen</th><th>Error</th>
+    </tr></thead><tbody></tbody></table>
+  </section>
+
+  <!-- ============ SETTINGS ============ -->
+  <section id="tab-settings" hidden>
+    <div class="modal" style="max-width:640px">
+      <h2>eBay connection</h2>
+      <div id="connect-msg"></div>
+      <div id="auth-box" class="hint">Loading…</div>
+
+      <h2 style="margin-top:24px">Optional: eBay sign-in (refresh token)</h2>
+      <div class="hint" style="margin-bottom:8px">
+        <b>Not required for search</b> — Browse search works with just the Client ID + Secret from
+        <code>.env</code> (client-credentials grant). A refresh token is only useful for user-scoped eBay APIs.
+        If you want one, use either method below:
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <a class="btn" id="btn-connect" href="/api/ebay/connect">Connect eBay (sign in once)</a>
+      </div>
+      <details style="margin-bottom:6px">
+        <summary style="cursor:pointer;color:var(--muted)">…or paste a refresh token manually</summary>
+        <div class="hint" style="margin:8px 0">
+          Get one at <b>developer.ebay.com → My Apps → your app → Generate Token</b>
+          (or after the sign-in flow). Then paste it here:
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <input type="text" id="rt-input" placeholder="Paste refresh token here" style="flex:1;min-width:200px">
+          <button class="btn" id="btn-rt-save">Save token</button>
+          <button class="btn danger" id="btn-rt-clear">Clear</button>
+        </div>
+      </details>
+      <div class="hint" style="margin-top:8px" id="rt-hint"></div>
+
+      <h2 style="margin-top:24px">How it works</h2>
+      <div class="hint">
+        Each watch queries the eBay Browse API on its schedule (hourly / custom interval / daily / weekly)
+        and for its duration (1 day / 1 week / 1 month / always). Newly found listings appear under
+        <b>Items</b> as <span class="chip new">new</span>. You can <b>hide</b> an item (keeps it out of results,
+        reversible), <b>exclude forever</b> (never shown again, even if it reappears in eBay results), or add
+        <b>hidden keywords</b> on a watch so matching titles are filtered automatically.
+        When a watch's duration elapses it is marked expired and stops running.
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ============ WATCH MODAL ============ -->
+<div class="modal-bg" id="w-modal-bg">
+  <div class="modal">
+    <h2 id="w-modal-title">New watch</h2>
+    <input type="hidden" id="w-id">
+    <div class="frow">
+      <label style="flex:2"><span>Keyword *</span><input type="text" id="w-keyword" placeholder="e.g. ps5 controller"></label>
+      <label><span>Market</span>
+        <select id="w-region">
+          <option>US</option><option>GB</option><option>DE</option><option>FR</option>
+          <option>ES</option><option>IT</option><option>AU</option><option>CA</option>
+        </select>
+      </label>
+    </div>
+    <div class="frow">
+      <label><span id="lbl-min">Min price</span><input type="number" id="w-min" min="0" step="0.01"></label>
+      <label><span id="lbl-max">Max price</span><input type="number" id="w-max" min="0" step="0.01"></label>
+    </div>
+    <div class="frow">
+      <label><span>Schedule</span>
+        <select id="w-freq">
+          <option value="hourly">Every hour</option>
+          <option value="custom">Custom interval</option>
+          <option value="daily">Daily at</option>
+          <option value="weekly">Weekly on</option>
+        </select>
+      </label>
+      <label id="l-interval" hidden><span>Minutes between runs</span><input type="number" id="w-interval" min="5" step="5" value="60"></label>
+      <label id="l-dow" hidden><span>Day</span>
+        <select id="w-dow">
+          <option value="mon">Monday</option><option value="tue">Tuesday</option><option value="wed">Wednesday</option>
+          <option value="thu">Thursday</option><option value="fri">Friday</option><option value="sat">Saturday</option><option value="sun">Sunday</option>
+        </select>
+      </label>
+      <label id="l-hour" hidden><span>Hour (UTC)</span><input type="number" id="w-hour" min="0" max="23" value="9"></label>
+      <label id="l-minute" hidden><span>Minute</span><input type="number" id="w-minute" min="0" max="59" value="0"></label>
+      <label><span>Duration</span>
+        <select id="w-duration">
+          <option value="always">Always</option>
+          <option value="month">1 month</option>
+          <option value="week">1 week</option>
+          <option value="day">1 day</option>
+        </select>
+      </label>
+    </div>
+    <div class="frow">
+      <label style="flex:1">
+        <span>Hidden keywords (titles containing these are filtered out)</span>
+        <div style="display:flex;gap:6px">
+          <input type="text" id="w-kw" placeholder="type + Enter, e.g. refurbished" style="flex:1">
+          <button class="btn small" id="w-kw-add">Add</button>
+        </div>
+        <div class="kws" id="w-kws"></div>
+      </label>
+    </div>
+    <div class="err" id="w-err" hidden></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
+      <button class="btn" id="w-cancel">Cancel</button>
+      <button class="btn primary" id="w-save">Save watch</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const SYM = {GBP:'£', USD:'$', EUR:'€', AUD:'A$', CAD:'C$', CHF:'CHF ', SEK:'kr ', NZD:'NZ$'};
+function fmtPrice(it){ if (it.price == null) return '—'; return (SYM[it.currency] || (it.currency||'') + ' ') + Number(it.price).toFixed(2); }
+function getCur(){ return localStorage.getItem('ew-currency') || 'GBP'; }
+/* two-step confirm for destructive actions (browser confirm() dialogs can be
+   auto-dismissed by the UI host, making the button look dead). State lives in
+   JS (not the DOM) so the 30s auto-refresh re-render can't reset it. */
+let armedAction = null; // {key, fn}
+function isArmed(key){ return !!(armedAction && armedAction.key === key); }
+function clickArmed(key, fn){
+  if (armedAction && armedAction.key === key){ const doFn = armedAction.fn; armedAction = null; doFn(); return; }
+  armedAction = {key, fn};
+  setTimeout(()=>{ if (armedAction && armedAction.key === key){ armedAction = null; refresh(); } }, 15000);
+}
+const api = {
+  async req(method, url, body) {
+    const r = await fetch(url, {method, headers:{'Content-Type':'application/json'}, body: body ? JSON.stringify(body) : undefined});
+    if (!r.ok) { let m; try { m = (await r.json()).detail } catch {} throw new Error(typeof m === 'string' ? m : JSON.stringify(m)); }
+    return r.json();
+  },
+  get: u => api.req('GET', u),
+  post: (u, b) => api.req('POST', u, b ?? {}),
+  put: (u, b) => api.req('PUT', u, b),
+  del: u => api.req('DELETE', u),
+};
+let state = {tab:'items', watchFilter:'all', status:'new', q:'', selected:new Set(), draftKws:[]};
+let visibleIds = [];  // item_ids of the current result list (target of 'Select all')
+function emptyMsg(){
+  const m = {active:'No items yet. Create a watch and it will search automatically,<br>or press <b>Refresh</b>.',
+             new:'No new items yet. Create a watch and it will search automatically,<br>or press <b>Refresh</b>.',
+             hidden:'Nothing is hidden. Use the <b>Hide</b> button on an item.',
+             excluded:'Nothing is excluded. Use <b>Exclude</b> on an item to remove it from results forever.',
+             expired:'No items from expired watches.'};
+  return m[state.status] || 'No items found.';
+}
+const esc = s => (s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('show'), 3200); }
+const parseTs = ts => ts && !ts.endsWith('Z') ? ts+'Z' : ts;
+function ago(ts){ if(!ts) return 'never'; const s=(Date.now()-new Date(parseTs(ts)))/1000; if(s<0) return 'just now'; if(s<90) return 'just now'; if(s<5400) return Math.round(s/60)+'m ago'; if(s<172800) return Math.round(s/3600)+'h ago'; return Math.round(s/86400)+'d ago'; }
+function fmtDate(ts){ return ts ? new Date(parseTs(ts)).toLocaleString() : '—'; }
+
+/* ---------------- tabs ---------------- */
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on', x===b));
+  state.tab = b.dataset.tab;
+  for (const id of ['items','watches','runs','settings']) $('#tab-'+id).hidden = id !== state.tab;
+  refresh();
+});
+
+/* ---------------- header ---------------- */
+async function loadHeader(){
+  try {
+    const [a, s] = await Promise.all([api.get('/api/auth'), api.get('/api/stats')]);
+    const b = $('#mode-badge');
+    b.textContent = a.mode === 'mock' ? 'MOCK DATA (no eBay tokens)' : 'eBay API: ' + a.env.replace('https://','');
+    b.className = 'badge ' + (a.mode === 'mock' ? 'mock' : 'ebay');
+    $('#hdr-stats').innerHTML =
+      `${s.watches_active}/${s.watches} watches active &nbsp;·&nbsp; ${s.items.new} new &nbsp;·&nbsp; ${s.items.hidden} hidden` +
+      (s.items.excluded ? ` &nbsp;·&nbsp; <span style="color:var(--red)">${s.items.excluded} excluded</span>` : '');
+  } catch(e){ $('#mode-badge').textContent = 'offline'; }
+}
+
+/* ---------------- items ---------------- */
+async function loadItems(){
+  const grid = $('#item-grid');
+  const params = new URLSearchParams();
+  if (state.watchFilter !== 'all') params.set('watch_id', state.watchFilter);
+  params.set('status', state.status);
+  if (state.q) params.set('q', state.q);
+  const items = await api.get('/api/items?' + params);
+  visibleIds = items.map(i => i.item_id);
+  const showBulk = ['active', 'new', 'hidden'].includes(state.status);
+  $('#bulk-actions').style.display = showBulk ? '' : 'none';
+  grid.innerHTML = items.length ? '' : `<div class="empty">${emptyMsg()}</div>`;
+  for (const it of items) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    const free = it.shipping_free ? '<span class="chip free">free ship</span>' : '';
+    const exKey = 'item:'+it.item_id, exArmed = isArmed(exKey);
+    const exBtn = exArmed ? '<button class="btn small danger armed" data-act="exclude">Confirm exclude?</button>'
+                          : '<button class="btn small danger" data-act="exclude">Exclude</button>';
+    card.innerHTML = `
+      <img class="img" loading="lazy" src="${esc(it.image_url) || '/static/placeholder.svg'}" alt="" onerror="this.onerror=null;this.src='/static/placeholder.svg'">
+      <div class="body">
+        <div style="display:flex;gap:6px;align-items:center">
+          ${showBulk ? `<input type="checkbox" data-sel="${esc(it.item_id)}" ${state.selected.has(it.item_id)?'checked':''}>` : ''}
+          <span class="chip ${it.status}">${it.status}${it.hidden_reason==='keyword'?' (filter)':''}</span>
+          ${free}
+          ${it.best_offer?'<span class="chip">best offer</span>':''}
+          <span class="spacer" style="flex:1"></span>
+        </div>
+        <div class="title">${esc(it.title)}</div>
+        <div class="price">${fmtPrice(it)}</div>
+        <div class="meta">
+          <span>${esc(it.condition||'')} · ${esc(it.location||'')}</span>
+          <span>${esc(it.seller_name||'')} ${it.seller_rating?`(${it.seller_rating}%)`:''} · seen ${ago(it.first_seen_at)}</span>
+          <span class="muted">watch: ${esc(it.watch_keyword||'')}</span>
+        </div>
+        <div class="actions">
+          <a class="btn small" target="_blank" href="${esc(it.item_url)}">View</a>
+          ${it.status==='new' ? `<button class="btn small" data-act="hide">Hide</button>${exBtn}` :
+          it.status==='hidden' ? `<button class="btn small" data-act="show">Show again</button>${exBtn}` : ''}
+        </div>
+      </div>`;
+    const sel = card.querySelector('[data-sel]');
+    if (sel) sel.addEventListener('change', e => {
+      e.target.checked ? state.selected.add(it.item_id) : state.selected.delete(it.item_id);
+      updateBulk();
+    });
+    const doExclude = async () => {
+      try { await api.post(`/api/items/${it.item_id}`, {action:'exclude'});
+        toast('Item excluded forever'); loadItems(); loadHeader();
+      } catch(e){ toast(e.message); }
+    };
+    card.querySelectorAll('[data-act]').forEach(btn => btn.onclick = () => {
+      if (btn.dataset.act === 'exclude') {
+        if (isArmed(exKey)) { clickArmed(exKey, doExclude); return; }  // second click → confirm
+        armedAction = {key: exKey, fn: doExclude};  // arm (state survives auto-refresh re-renders)
+        btn.textContent = 'Confirm exclude?'; btn.classList.add('armed');
+        setTimeout(()=>{ if (armedAction && armedAction.key === exKey){
+          armedAction = null; if (btn.isConnected){ btn.textContent='Exclude'; btn.classList.remove('armed'); } }
+        }, 15000);
+        return;
+      }
+      (async () => {
+        try {
+          await api.post(`/api/items/${it.item_id}`, {action: btn.dataset.act});
+          toast({hide:'Item hidden', show:'Item restored'}[btn.dataset.act]);
+          loadItems(); loadHeader();
+        } catch(e){ toast(e.message); }
+      })();
+    });
+    grid.appendChild(card);
+  }
+  updateBulk();
+  $('#item-count').textContent = items.length + ' item' + (items.length===1?'':'s');
+}
+function updateBulk(){
+  const n = state.selected.size;
+  const b = $('#bulk-hide');
+  b.disabled = n===0; $('#bulk-exclude').disabled = n===0;
+  b.textContent = state.status==='hidden' ? 'Unhide selected' : 'Hide selected';
+  const sa = $('#bulk-selall');
+  const all = visibleIds.length>0 && visibleIds.every(id => state.selected.has(id));
+  sa.checked = all;
+  sa.indeterminate = !all && visibleIds.some(id => state.selected.has(id));
+  $('#sel-count').textContent = n ? n + ' selected' : '';
+}
+$('#bulk-selall').onchange = e => {
+  visibleIds.forEach(id => e.target.checked ? state.selected.add(id) : state.selected.delete(id));
+  document.querySelectorAll('#item-grid [data-sel]').forEach(c => { c.checked = state.selected.has(c.dataset.sel); });
+  updateBulk();
+};
+$('#bulk-hide').onclick = async () => {
+  const unhide = state.status==='hidden';
+  try { const r = await api.post('/api/items/bulk', {action:unhide?'show':'hide', item_ids:[...state.selected]});
+    state.selected.clear(); toast(`${unhide?'Unhidden':'Hidden'} ${r.updated} item${r.updated===1?'':'s'}`); loadItems(); loadHeader();
+  } catch(e){ toast(e.message); }
+};
+$('#bulk-exclude').onclick = function(){
+  if (this.dataset.armed){ delete this.dataset.armed; this.classList.remove('armed');
+    (async () => {
+      try { const r = await api.post('/api/items/bulk', {action:'exclude', item_ids:[...state.selected]}); state.selected.clear(); toast(`Excluded ${r.updated} item${r.updated===1?'':'s'} forever`); loadItems(); loadHeader(); }
+      catch(e){ toast(e.message); }
+    })(); return; }
+  this.dataset.armed = '1'; this.textContent = 'Confirm?'; this.classList.add('armed');
+  clearTimeout(this._t); this._t = setTimeout(()=>{ delete this.dataset.armed; this.textContent='Exclude forever'; this.classList.remove('armed'); updateBulk(); }, 15000);
+};
+$('#f-refresh').onclick = () => loadItems().catch(e=>toast(e.message));
+$('#f-status').onchange = e => { state.status = e.target.value; state.selected.clear(); loadItems(); updateBulk(); };
+$('#f-q').oninput = e => { state.q = e.target.value; loadItems(); };
+
+/* ---------------- watches ---------------- */
+async function loadWatchSelect(){
+  const sel = $('#f-watch'), cur = state.watchFilter;
+  const watches = await api.get('/api/watches');
+  sel.innerHTML = '<option value="all">All watches</option>' + watches.map(w => `<option value="${w.id}">${esc(w.keyword)}</option>`).join('');
+  sel.value = watches.some(w=>w.id===cur) ? cur : 'all';
+  sel.onchange = e => { state.watchFilter = e.target.value; loadItems(); };
+}
+function schedText(w){
+  const s = w.schedule||{};
+  if (s.frequency==='hourly') return 'every hour';
+  if (s.frequency==='custom') return `every ${s.interval_minutes} min`;
+  if (s.frequency==='daily') return `daily at ${String(s.hour??9).padStart(2,'0')}:${String(s.minute??0).padStart(2,'0')} UTC`;
+  if (s.frequency==='weekly') return `weekly ${s.day_of_week||'mon'} ${String(s.hour??9).padStart(2,'0')}:${String(s.minute??0).padStart(2,'0')} UTC`;
+  return s.frequency;
+}
+function durText(w){
+  if (w.duration==='always') return 'always';
+  return w.duration + (w.duration_ends ? ` → ${fmtDate(w.duration_ends)}` : '');
+}
+async function loadWatches(){
+  const el = $('#watch-list');
+  const watches = await api.get('/api/watches');
+  if (!watches.length) { el.innerHTML = '<div class="empty">No watches yet — click <b>+ New watch</b> to start.</div>'; return; }
+  el.innerHTML = '';
+  for (const w of watches) {
+    const counts = await api.get('/api/items?watch_id='+w.id+'&status=new').catch(()=>[]);
+    const row = document.createElement('tr');
+    row.innerHTML = `<td class="watch-row" style="width:34%">
+        <span class="pill ${w.status}">${w.status}</span>
+        <span class="kw">${esc(w.keyword)}</span>
+      </td>
+      <td class="sched">${schedText(w)} · ${durText(w)}${w.region ? ' · '+esc(w.region):''}${w.hidden_keywords?.length ? ' · '+w.hidden_keywords.length+' filter kw' : ''}</td>
+      <td class="muted">${counts.length} new</td>
+      <td class="muted">last: ${ago(w.last_run_at)}${w.last_error ? ' <span style="color:var(--red)">'+esc(w.last_error.slice(0,60))+'</span>' : ''}</td>
+      <td style="white-space:nowrap">
+        <button class="btn small" data-a="run" title="Run search now">Run now</button>
+        <button class="btn small" data-a="edit">Edit</button>
+        <button class="btn small" data-a="${w.status==='active'?'pause':'resume'}">${w.status==='active'?'Pause':'Resume'}</button>
+        <button class="btn small danger ${isArmed('watch:del:'+w.id)?'armed':''}" data-a="del">${isArmed('watch:del:'+w.id)?'Delete?':'Delete'}</button>
+      </td>`;
+    row.querySelector('[data-a=run]').onclick = async () => { toast('Searching…'); try { const r = await api.post(`/api/watches/${w.id}/run`); toast(`Done: ${r.new} new, ${r.total_seen} seen` + (r.error?` (error: ${r.error})`:'')); loadWatches(); loadItems(); loadHeader(); } catch(e){ toast(e.message);} };
+    row.querySelector('[data-a=edit]').onclick = () => openWatchModal(w);
+    row.querySelector('[data-a=pause],[data-a=resume]').onclick = async () => { await api.put(`/api/watches/${w.id}`, {status: w.status==='active'?'paused':'active'}); loadWatches(); loadHeader(); };
+    row.querySelector('[data-a=del]').onclick = function(){
+      const wasArmed = isArmed('watch:del:'+w.id);
+      clickArmed('watch:del:'+w.id, async () => {
+        try { await api.del(`/api/watches/${w.id}`); toast('Watch deleted'); loadWatches(); loadItems(); loadHeader(); }
+        catch(e){ toast(e.message); }
+      });
+      if (!wasArmed) loadWatches();
+    };
+    el.appendChild(row);
+  }
+  // wrap in table
+  const t = document.createElement('table');
+  t.innerHTML = '<thead><tr><th>Watch</th><th>Schedule / duration</th><th>New items</th><th>Last run</th><th></th></tr></thead>';
+  const tb = document.createElement('tbody');
+  while (el.firstChild) tb.appendChild(el.firstChild);
+  t.appendChild(tb); el.innerHTML=''; el.appendChild(t);
+}
+/* ---- watch modal ---- */
+function openWatchModal(w){
+  $('#w-modal-title').textContent = w ? 'Edit watch' : 'New watch';
+  $('#w-id').value = w ? w.id : '';
+  $('#w-keyword').value = w ? w.keyword : '';
+  $('#w-region').value = (w && w.region) || (getCur() === 'USD' ? 'US' : 'GB');
+  updatePriceLabels();
+  $('#w-min').value = w?.min_price ?? '';
+  $('#w-max').value = w?.max_price ?? '';
+  const s = w?.schedule || {};
+  $('#w-freq').value = s.frequency || 'hourly';
+  $('#w-interval').value = s.interval_minutes || 60;
+  $('#w-dow').value = s.day_of_week || 'mon';
+  $('#w-hour').value = s.hour ?? 9;
+  $('#w-minute').value = s.minute ?? 0;
+  $('#w-duration').value = w?.duration || 'always';
+  state.draftKws = [...(w?.hidden_keywords || [])];
+  renderDraftKws();
+  $('#w-err').hidden = true;
+  $('#w-modal-bg').classList.add('open');
+}
+function updatePriceLabels(){
+  const s = SYM[$('#w-region').value] || '';
+  $('#lbl-min').textContent = 'Min price' + (s ? ` (${s})` : '');
+  $('#lbl-max').textContent = 'Max price' + (s ? ` (${s})` : '');
+}
+$('#w-region').addEventListener('change', updatePriceLabels);
+function renderDraftKws(){
+  $('#w-kws').innerHTML = state.draftKws.map((k,i)=>`<span class="kw">${esc(k)}<b data-i="${i}">×</b></span>`).join('');
+  $('#w-kws').querySelectorAll('b').forEach(b => b.onclick = () => { state.draftKws.splice(+b.dataset.i,1); renderDraftKws(); });
+}
+function addDraftKw(){
+  const v = $('#w-kw').value.trim();
+  if (v && !state.draftKws.includes(v)) { state.draftKws.push(v); $('#w-kw').value=''; renderDraftKws(); }
+}
+$('#w-kw-add').onclick = addDraftKw;
+$('#w-kw').addEventListener('keydown', e => { if (e.key==='Enter'){ e.preventDefault(); addDraftKw(); }});
+$('#w-freq').onchange = e => {
+  const f = e.target.value;
+  $('#l-interval').hidden = !(f==='hourly'||f==='custom');
+  $('#l-dow').hidden = f!=='weekly';
+  $('#l-hour').hidden = !(f==='daily'||f==='weekly');
+  $('#l-minute').hidden = !(f==='daily'||f==='weekly');
+};
+$('#w-add').onclick = () => openWatchModal(null);
+$('#w-cancel').onclick = () => $('#w-modal-bg').classList.remove('open');
+$('#w-modal-bg').addEventListener('click', e => { if (e.target.id==='w-modal-bg') e.currentTarget.classList.remove('open'); });
+$('#w-save').onclick = async () => {
+  const id = $('#w-id').value;
+  const freq = $('#w-freq').value;
+  const body = {
+    keyword: $('#w-keyword').value.trim(),
+    region: $('#w-region').value,
+    min_price: $('#w-min').value ? +$('#w-min').value : null,
+    max_price: $('#w-max').value ? +$('#w-max').value : null,
+    hidden_keywords: state.draftKws,
+    duration: $('#w-duration').value,
+    schedule: {
+      frequency: freq,
+      interval_minutes: $('#w-interval').value ? +$('#w-interval').value : 60,
+      day_of_week: $('#w-dow').value,
+      hour: +($('#w-hour').value || 0),
+      minute: +($('#w-minute').value || 0),
+    },
+  };
+  try {
+    if (id) await api.put(`/api/watches/${id}`, body); else await api.post('/api/watches', body);
+    $('#w-modal-bg').classList.remove('open');
+    toast(id ? 'Watch updated' : 'Watch created — first search started');
+    loadWatches(); loadWatchSelect(); loadHeader();
+  } catch(e){ const el=$('#w-err'); el.textContent = e.message; el.hidden=false; }
+};
+
+/* ---------------- runs ---------------- */
+async function loadRuns(){
+  const runs = await api.get('/api/runs?limit=100');
+  const tb = document.querySelector('#runs-table tbody');
+  tb.innerHTML = runs.length ? '' : '<tr><td colspan="6" class="empty">No runs yet</td></tr>';
+  for (const r of runs) {
+    const tr = document.createElement('tr');
+    const st = r.status==='done' ? '<span class="pill active">done</span>' : r.status==='running' ? '<span class="pill paused">running</span>' : `<span class="pill expired">${r.status}</span>`;
+    tr.innerHTML = `<td class="muted">${fmtDate(r.started_at)}</td><td>${esc(r.keyword||'')}</td><td>${st}</td>
+      <td>${r.new_items}</td><td>${r.total_seen}</td><td class="muted" style="max-width:280px;overflow:hidden;text-overflow:ellipsis">${esc(r.error||'')}</td>`;
+    tb.appendChild(tr);
+  }
+}
+
+/* ---------------- settings ---------------- */
+async function loadSettings(){
+  const a = await api.get('/api/auth');
+  const rows = [
+    ['Mode', a.mode === 'mock' ? '<b style="color:var(--amber)">Mock</b> (deterministic demo data)' : '<b style="color:var(--green)">eBay</b> (real API)'],
+    ['API base', esc(a.env)],
+    ['Marketplace', esc(a.marketplace)],
+    ['Client ID', a.client_id_set ? 'set' : '<b>missing</b>'],
+    ['Client secret', a.client_secret_set ? 'set' : '<b>missing</b>'],
+    ['Auth mode', a.auth_mode],
+    ['Refresh token', a.refresh_token_set ? 'set' : 'not set (optional — not needed for search)'],
+  ];
+  $('#auth-box').innerHTML =
+    '<table style="border:none;background:none"><tbody>' +
+    rows.map(r=>`<tr style="border:none"><td style="border:none;width:140px;color:var(--muted)">${r[0]}</td><td style="border:none">${r[1]}</td></tr>`).join('') +
+    '</tbody></table>' +
+    (a.mock_hint ? `<p style="color:var(--amber)">${a.mock_hint}</p>` : '');
+  // The "Connect eBay" button only works once client id + secret are set.
+  const connectOk = a.client_id_set && a.client_secret_set;
+  const btn = $('#btn-connect');
+  btn.style.pointerEvents = connectOk ? '' : 'none';
+  btn.style.opacity = connectOk ? '' : '.45';
+  $('#rt-hint').innerHTML = connectOk ? '' : 'Add EBAY_CLIENT_ID / EBAY_CLIENT_SECRET to <code>.env</code> (and restart) to enable Connect.';
+}
+
+// Handle OAuth callback return (?tab=settings&msg=...): show the message.
+(function consumeConnectMsg(){
+  const q = new URLSearchParams(location.search);
+  const msg = q.get('msg');
+  if (msg){
+    const ok = msg.startsWith('eBay connected');
+    $('#connect-msg').innerHTML = `<div class="badge ${ok?'ebay':'mock'}" style="display:inline-block;padding:6px 10px;margin-bottom:10px">${esc(msg)}</div>`;
+  }
+  if (q.get('tab')) {
+    const btn = document.querySelector(`nav button[data-tab="${q.get('tab')}"]`);
+    if (btn) btn.click();
+    history.replaceState(null, '', '/');
+  }
+})();
+
+$('#btn-rt-save').onclick = async () => {
+  const t = $('#rt-input').value.trim();
+  if (!t){ toast('Paste a token first'); return; }
+  try { await api.post('/api/ebay/refresh-token', {token:t}); $('#rt-input').value=''; toast('Refresh token saved'); loadHeader(); loadSettings(); }
+  catch(e){ toast(e.message); }
+};
+$('#btn-rt-clear').onclick = async () => {
+  try { await api.post('/api/ebay/refresh-token/clear', {}); toast('Refresh token cleared'); loadHeader(); loadSettings(); }
+  catch(e){ toast(e.message); }
+};
+
+/* ---------------- boot ---------------- */
+async function refresh(){
+  try {
+    if (state.tab==='items') { await loadWatchSelect(); await loadItems(); }
+    else if (state.tab==='watches') await loadWatches();
+    else if (state.tab==='runs') await loadRuns();
+    else if (state.tab==='settings') await loadSettings();
+  } catch(e){ console.error(e); }
+}
+const curSel = $('#currency-sel');
+curSel.value = getCur();
+$('#f-status').value = state.status;  // keep dropdown in sync with the default view
+curSel.onchange = () => { localStorage.setItem('ew-currency', curSel.value); toast('Default currency: ' + curSel.value); };
+loadHeader(); refresh();
+setInterval(() => { loadHeader(); if (state.tab==='items') loadItems(); if (state.tab==='watches') loadWatches(); }, 30000);
+</script>
+</body>
+</html>

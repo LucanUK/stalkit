@@ -1,0 +1,70 @@
+name: Build & publish image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata (tags + labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=sha-
+            type=raw,value=latest
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test (health endpoint)
+        run: |
+          set -euo pipefail
+          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
+          docker pull "$IMAGE"
+          docker run -d --name stalkit-smoke -p 8080:8080 \
+            -e MOCK_API=1 \
+            "$IMAGE"
+          ok=""
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8080/api/health; then
+              ok=1; echo; echo "health check OK"
+              break
+            fi
+            sleep 1
+          done
+          if [ -z "$ok" ]; then
+            echo "smoke test failed"
+            docker logs stalkit-smoke || true
+            exit 1
+          fi
+          docker stop stalkit-smoke >/dev/null

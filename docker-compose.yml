@@ -1,0 +1,37 @@
+services:
+  stalkit:
+    # Pulled from GitHub Container Registry — the image is built & pushed by
+    # the GitHub Actions workflow on every push to main.
+    # Before the first run: export GHCR_USER=<your-github-username>
+    # (or set GHCR_USER in the shell / .env of the compose project).
+    # If the image already exists locally it is used as-is, which is how
+    # local dev works:  docker build -t ghcr.io/localhost/stalkit:latest .
+    image: ghcr.io/${GHCR_USER:-localhost}/stalkit:latest
+    container_name: stalkit
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      WATCHER_DATA_DIR: /data
+    volumes:
+      - stalkit-data:/data
+    restart: unless-stopped
+
+  # Optional auto-updater: watches the GHCR image and, whenever a new :latest
+  # appears (i.e. you pushed a commit), pulls it and restarts the container.
+  # Enable with:  docker compose --profile auto-update up -d
+  # Data is untouched (it lives in the stalkit-data volume).
+  watchtower:
+    image: containrrr/watchtower:latest
+    container_name: stalkit-watchtower
+    profiles: ["auto-update"]
+    environment:
+      WATCHTOWER_CLEANUP: "true"        # remove the old image after upgrade
+      WATCHTOWER_POLL_INTERVAL: "300"   # check for new image every 5 min
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
+volumes:
+  stalkit-data:
