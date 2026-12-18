@@ -73,6 +73,8 @@ StalkIt runs anywhere Docker runs — no build step on the server.
 1. **Create a repo** (if you haven't yet) and push the code. GitHub Actions
    then builds the image and pushes it to
    `ghcr.io/<your-username>/stalkit:latest` automatically.
+   (Image names are always lowercase — the username part is lowercased
+   automatically, e.g. `LucanUK` → `ghcr.io/lucanuk/stalkit`.)
 
 2. On the server, copy the compose file + `.env` to a share path, e.g.
    `/mnt/tank/apps/stalkit/`. In `.env`, set your eBay credentials and:
@@ -84,6 +86,9 @@ StalkIt runs anywhere Docker runs — no build step on the server.
    # Personal access tokens → Fine-grained → Contents: Read-only
    echo '<token>' | docker login ghcr.io -u <your-github-username> --password-stdin
    ```
+   Note: the login user can be your real username, but `GHCR_USER` in
+   `.env` (used in the image reference) must be the **lowercase** form,
+   e.g. `GHCR_USER=lucanuk` for the `LucanUK` account.
    The token is stored in `~/.docker/config.json` on the server. (If the repo
    is public, no login is needed at all.)
 

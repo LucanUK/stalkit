@@ -11,7 +11,8 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  # Image names must be lowercase — the GitHub repo/owner may not be.
+  IMAGE_NAME: ${{ toLower(github.repository) }}
 
 jobs:
   build:
