@@ -11,8 +11,6 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  # Image names must be lowercase — the GitHub repo/owner may not be.
-  IMAGE_NAME: ${{ toLower(github.repository) }}
 
 jobs:
   build:
@@ -20,6 +18,15 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Compute lowercase image name
+        # GHCR image names must be all-lowercase, but the GitHub
+        # owner/repo may contain uppercase letters. GHA expressions
+        # have no lowercasing function, so do it in the shell.
+        run: |
+          IMAGE_NAME="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE_NAME=${IMAGE_NAME}" >> "${GITHUB_ENV}"
+          echo "Publishing as ${IMAGE_NAME}"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
