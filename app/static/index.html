@@ -92,6 +92,7 @@
   <h1>&#128269; StalkIt</h1>
   <span class="sub">eBay keyword scheduler</span>
   <span id="mode-badge" class="badge">…</span>
+  <span id="version-badge" class="badge" title="Commit & build date"></span>
   <span class="spacer"></span>
   <select id="currency-sel" title="Default currency (sets default market for new watches)">
     <option value="GBP">£ GBP</option>
@@ -312,10 +313,19 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
 /* ---------------- header ---------------- */
 async function loadHeader(){
   try {
-    const [a, s] = await Promise.all([api.get('/api/auth'), api.get('/api/stats')]);
+    const [a, s, v] = await Promise.all([api.get('/api/auth'), api.get('/api/stats'), api.get('/api/version')]);
     const b = $('#mode-badge');
     b.textContent = a.mode === 'mock' ? 'MOCK DATA (no eBay tokens)' : 'eBay API: ' + a.env.replace('https://','');
     b.className = 'badge ' + (a.mode === 'mock' ? 'mock' : 'ebay');
+    const vb = $('#version-badge');
+    if (v.commit) {
+      const date = v.built_at ? v.built_at.slice(0, 10) : '';
+      vb.textContent = 'v' + v.commit + (date ? ' · ' + date : '');
+      vb.title = 'Commit ' + v.commit + (v.built_at ? ' · built ' + v.built_at : '') + ' (UTC)';
+      vb.hidden = false;
+    } else {
+      vb.hidden = true;
+    }
     $('#hdr-stats').innerHTML =
       `${s.watches_active}/${s.watches} watches active &nbsp;·&nbsp; ${s.items.new} new &nbsp;·&nbsp; ${s.items.hidden} hidden` +
       (s.items.excluded ? ` &nbsp;·&nbsp; <span style="color:var(--red)">${s.items.excluded} excluded</span>` : '');

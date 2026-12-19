@@ -5,6 +5,7 @@ import base64
 import csv
 import io
 import logging
+import os
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -115,6 +116,41 @@ def health() -> Dict[str, Any]:
         "mode": ebay_client.auth_info()["mode"],
         "time": datetime.now(timezone.utc).isoformat(),
     }
+
+
+def _git_version() -> Dict[str, str]:
+    """Best-effort commit info from a local checkout (dev runs without Docker)."""
+    try:
+        import subprocess
+
+        def git(*args: str) -> str:
+            return subprocess.run(
+                ["git", *args], cwd=config.BASE_DIR, capture_output=True, text=True, timeout=5
+            ).stdout.strip()
+
+        commit = git("rev-parse", "--short", "HEAD")
+        if not commit:
+            return {"commit": "", "built_at": ""}
+        date = git("show", "-s", "--format=%cI", "HEAD") or ""
+        return {"commit": commit, "built_at": date}
+    except Exception:  # noqa: BLE001
+        return {"commit": "", "built_at": ""}
+
+
+def _version_info() -> Dict[str, str]:
+    """Commit + build time: Docker build args first, git checkout as fallback."""
+    commit = os.environ.get("STALKIT_COMMIT", "").strip()
+    built_at = os.environ.get("STALKIT_BUILT_AT", "").strip()
+    if not commit or not built_at:
+        g = _git_version()
+        commit = commit or g["commit"]
+        built_at = built_at or g["built_at"]
+    return {"commit": commit, "built_at": built_at, "app": "StalkIt"}
+
+
+@app.get("/api/version")
+def version() -> Dict[str, str]:
+    return _version_info()
 
 
 @app.get("/api/auth")

@@ -1,5 +1,12 @@
 FROM python:3.12-slim
 
+# Build metadata shown in the UI top bar (commit · build time).
+# CI sets these via --build-arg; leave empty for a local `docker build`.
+ARG STALKIT_COMMIT=
+ARG STALKIT_BUILT_AT=
+ENV STALKIT_COMMIT=${STALKIT_COMMIT} \
+    STALKIT_BUILT_AT=${STALKIT_BUILT_AT}
+
 WORKDIR /srv/stalkit
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
