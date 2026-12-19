@@ -6,6 +6,7 @@ import csv
 import io
 import logging
 import os
+import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -14,7 +15,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -28,6 +29,22 @@ log = logging.getLogger("api")
 
 app = FastAPI(title="StalkIt", version="1.0")
 STATIC_DIR = Path(__file__).parent / "static"
+
+
+@app.exception_handler(sqlite3.OperationalError)
+def _sqlite_busy_handler(request: Request, exc: sqlite3.OperationalError) -> Response:
+    """Turn SQLite busy/locked errors into a clean 503 ("retry") instead of a
+    bare 500, so the UI can surface a friendly message. Other SQLite
+    OperationalErrors still propagate as 500s."""
+    code = getattr(exc, "sqlite_errorcode", None)  # 5=SQLITE_BUSY, 6=SQLITE_LOCKED
+    msg = str(exc).lower()
+    if code in (5, 6) or "locked" in msg or "busy" in msg:
+        log.warning("SQLite busy/locked on %s: %s", request.url.path, exc)
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Database busy - please retry in a moment."},
+        )
+    raise exc
 
 
 # =================================================================== models

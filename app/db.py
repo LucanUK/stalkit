@@ -5,6 +5,7 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 
 from .config import DATA_DIR
@@ -118,7 +119,8 @@ class DB:
     def __init__(self, path: str):
         self.path = path
         self._local = threading.local()
-        with self._conn() as conn:
+        self._write_lock = threading.Lock()
+        with self._write() as conn:
             conn.executescript(SCHEMA)
             # migrate older DBs that lack the new columns
             cols = {r[1] for r in conn.execute("PRAGMA table_info(items)").fetchall()}
@@ -134,8 +136,22 @@ class DB:
             conn = sqlite3.connect(self.path, timeout=30)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             self._local.conn = conn
         return conn
+
+    @contextmanager
+    def _write(self):
+        """Yield a connection for a write, serialized through a process-wide
+        lock. WAL mode keeps readers unblocked while a write is in flight, and
+        the lock guarantees only one in-process writer at a time — so a stuck
+        lock surfaces as a brief wait (up to the 30 s connect timeout) instead
+        of racing other writers into `sqlite3.OperationalError: database is
+        locked`."""
+        with self._write_lock:
+            with self._conn() as conn:
+                yield conn
 
     @staticmethod
     def now_iso() -> str:
@@ -145,7 +161,7 @@ class DB:
     def create_watch(self, data: Dict[str, Any]) -> Dict[str, Any]:
         now = self.now_iso()
         d = _serialize_watch(data)
-        with self._conn() as conn:
+        with self._write() as conn:
             conn.execute(
                 """INSERT INTO watches
                    (id, keyword, region, category_id, min_price, max_price, hidden_keywords,
@@ -179,12 +195,12 @@ class DB:
                 fields[k] = None
         sets = ", ".join(f"{k}=?" for k in fields)
         vals = list(fields.values()) + [self.now_iso(), watch_id]
-        with self._conn() as conn:
+        with self._write() as conn:
             conn.execute(f"UPDATE watches SET {sets}, updated_at=? WHERE id=?", vals)
         return self.get_watch(watch_id)
 
     def delete_watch(self, watch_id: str) -> bool:
-        with self._conn() as conn:
+        with self._write() as conn:
             cur = conn.execute("DELETE FROM watches WHERE id=?", (watch_id,))
             return cur.rowcount > 0
 
@@ -248,7 +264,7 @@ class DB:
                 reason = reason or "user"
         elif status == "new":
             reason = None
-        with self._conn() as conn:
+        with self._write() as conn:
             conn.execute(
                 "UPDATE items SET status=?, hidden_reason=?, hidden_at=COALESCE(hidden_at, ?) WHERE item_id=?",
                 (status, reason, when if status in ("hidden", "expired") else None, item_id),
@@ -258,7 +274,7 @@ class DB:
     def exclude_item_forever(self, item_id: str, when: str) -> None:
         """'excluded': user excluded it forever; never shown again, even if the
         API returns it in later runs."""
-        with self._conn() as conn:
+        with self._write() as conn:
             conn.execute(
                 "UPDATE items SET status='excluded', hidden_reason='user', "
                 "hidden_at=COALESCE(hidden_at, ?) WHERE item_id=? AND status != 'excluded'",
@@ -267,7 +283,7 @@ class DB:
 
     def expire_item(self, item_id: str, when: str) -> None:
         """'expired': the watch's duration ended (not a user exclusion)."""
-        with self._conn() as conn:
+        with self._write() as conn:
             conn.execute(
                 "UPDATE items SET status='expired', hidden_reason='duration', "
                 "hidden_at=COALESCE(hidden_at, ?) WHERE item_id=? AND status IN ('new','hidden')",
@@ -295,7 +311,7 @@ class DB:
         hidden_keywords = hidden_keywords or []
         kw_hidden = self._kw_hidden(data.get("title"), hidden_keywords)
 
-        with self._conn() as conn:
+        with self._write() as conn:
             existing = conn.execute(
                 "SELECT status, hidden_reason, listings_count FROM items WHERE item_id=?", (iid,)
             ).fetchone()
@@ -384,7 +400,7 @@ class DB:
 
     # ------------------------------------------------------------------- runs
     def start_run(self, watch_id: str, started_at: str) -> int:
-        with self._conn() as conn:
+        with self._write() as conn:
             cur = conn.execute(
                 "INSERT INTO runs (watch_id, started_at, status) VALUES (?,?, 'running')",
                 (watch_id, started_at),
@@ -395,7 +411,7 @@ class DB:
         self, run_id: int, finished_at: str, status: str,
         new_items: int, resurfaced: int, total_seen: int, error: Optional[str] = None,
     ) -> None:
-        with self._conn() as conn:
+        with self._write() as conn:
             conn.execute(
                 """UPDATE runs SET finished_at=?, status=?, new_items=?, resurfaced=?,
                    total_seen=?, error=? WHERE id=?""",
@@ -405,7 +421,7 @@ class DB:
         if row is None:
             return
         wid = row["watch_id"]
-        with self._conn() as conn:
+        with self._write() as conn:
             if status == "done":
                 conn.execute(
                     "UPDATE watches SET last_run_at=?, run_count=run_count+1, "
@@ -440,7 +456,7 @@ class DB:
         """Attach the items a run found ('new' or 'resurfaced') to that run."""
         if not item_ids:
             return
-        with self._conn() as conn:
+        with self._write() as conn:
             conn.executemany(
                 "INSERT OR IGNORE INTO run_items (run_id, item_id, kind) VALUES (?,?,?)",
                 [(run_id, iid, kind) for iid in item_ids],
@@ -491,7 +507,7 @@ class DB:
         return row["value"] if row else None
 
     def set_setting(self, key: str, value: str) -> None:
-        with self._conn() as conn:
+        with self._write() as conn:
             conn.execute(
                 """INSERT INTO settings (key, value, updated_at) VALUES (?,?,?)
                    ON CONFLICT(key) DO UPDATE SET value=excluded.value,
@@ -500,7 +516,7 @@ class DB:
             )
 
     def delete_setting(self, key: str) -> None:
-        with self._conn() as conn:
+        with self._write() as conn:
             conn.execute("DELETE FROM settings WHERE key=?", (key,))
 
 
