@@ -1,3 +1,4 @@
+[![Build & publish image](https://github.com/LucanUK/stalkit/actions/workflows/build-image.yml/badge.svg)](https://github.com/LucanUK/stalkit/actions/workflows/build-image.yml)
 # StalkIt
 
 A small self-hosted web app that watches eBay for your keywords on a
