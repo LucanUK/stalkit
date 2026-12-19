@@ -80,17 +80,19 @@ StalkIt runs anywhere Docker runs — no build step on the server.
    `/mnt/tank/apps/stalkit/`. In `.env`, set your eBay credentials and:
    `GHCR_USER=<your-github-username>`.
 
-3. **One-time registry login** (required to pull from a *private* repo):
-   ```bash
-   # Generate a PAT: github.com → Settings → Developer settings →
-   # Personal access tokens → Fine-grained → Contents: Read-only
-   echo '<token>' | docker login ghcr.io -u <your-github-username> --password-stdin
-   ```
-   Note: the login user can be your real username, but `GHCR_USER` in
-   `.env` (used in the image reference) must be the **lowercase** form,
-   e.g. `GHCR_USER=lucanuk` for the `LucanUK` account.
-   The token is stored in `~/.docker/config.json` on the server. (If the repo
-   is public, no login is needed at all.)
+3. **Registry login — only if your repo is private.**
+   - **Public repo (default, simplest):** the image is publicly pullable —
+     skip this step entirely, no token, nothing to expire.
+   - **Private repo:** one-time login with a token that can read the repo's
+     packages (fine-grained PAT: Repository access = *this repo*, permission
+     **Contents: Read and write** — `Read-only` is often rejected by GHCR):
+     ```bash
+     echo '<token>' | docker login ghcr.io -u <your-github-username> --password-stdin
+     ```
+     Stored in `~/.docker/config.json` on the server; re-issue if it expires.
+
+   Either way: `GHCR_USER` in `.env` (used in the image reference) must be the
+   **lowercase** form, e.g. `GHCR_USER=lucanuk` for the `LucanUK` account.
 
 4. **Run it:**
    ```bash
