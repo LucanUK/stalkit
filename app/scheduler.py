@@ -49,8 +49,13 @@ def watch_schedule(w: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _is_expired(w: Dict[str, Any]) -> bool:
+    """A watch is expired when it is *active* AND its duration has ended.
+
+    Do NOT treat paused/excluded watches as expired: a paused watch's items
+    must stay usable (and restorable) while it is paused, so the expiry
+    transition must not be applied to it."""
     if w.get("status") != "active":
-        return True
+        return False
     ends = w.get("duration_ends")
     if ends:
         try:
@@ -67,9 +72,6 @@ def run_watch(watch_id: str, manual: bool = False, dry_run: bool = False) -> Dic
     w = db.get_watch(watch_id)
     if w is None:
         return {"error": "watch not found"}
-    if _is_expired(w) and not manual:
-        return {"skipped": "expired"}
-
     summary = {
         "watch_id": watch_id,
         "started_at": db.now_iso(),
@@ -161,7 +163,7 @@ def schedule_watch(w: Dict[str, Any]) -> None:
     with _lock:
         if not scheduler.running:
             return
-        if _is_expired(w):
+        if _duration_ended(w):
             unschedule_watch(w["id"])
             return
         job_id = _job_id(w["id"])
@@ -213,6 +215,17 @@ def sync_all() -> None:
             schedule_watch(w)
         else:
             unschedule_watch(w["id"])
+
+
+def _duration_ended(w: Dict[str, Any]) -> bool:
+    """True when the watch's duration has elapsed (regardless of status)."""
+    ends = w.get("duration_ends")
+    if not ends:
+        return False
+    try:
+        return datetime.now(timezone.utc) >= datetime.fromisoformat(ends.replace("Z", "+00:00"))
+    except ValueError:
+        return False
 
 
 def start() -> None:
