@@ -297,7 +297,12 @@ def update_watch(wid: str, body: WatchPatch) -> Dict[str, Any]:
     w = db.update_watch(wid, fields) or _get_watch_or_404(wid)
 
     if "hidden_keywords" in fields:
-        scheduler.reevaluate_keyword_hidden(w)
+        # Never let a re-evaluation failure lose the user's keyword change:
+        # the save succeeds either way (see issue #3).
+        try:
+            scheduler.reevaluate_keyword_hidden(w)
+        except Exception:  # noqa: BLE001
+            log.exception("keyword re-evaluation failed for watch %s", wid)
     if w["status"] == "active" and (
         "schedule" in fields or "duration" in fields or "status" in fields
     ):
