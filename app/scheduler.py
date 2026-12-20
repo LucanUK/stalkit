@@ -195,7 +195,7 @@ def reevaluate_keyword_hidden(w: Dict[str, Any]) -> int:
     changed = 0
     now = db.now_iso()
     for it in db.list_items(watch_id=w["id"], status="all"):
-        matches = db.DB._kw_hidden(it["title"], kws)
+        matches = db._kw_hidden(it["title"], kws)
         if it["status"] == "new" and matches:
             db.set_item_status(it["item_id"], "hidden", reason="keyword", when=now)
             changed += 1
