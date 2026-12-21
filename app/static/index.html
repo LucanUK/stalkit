@@ -119,6 +119,13 @@
         <option value="excluded">Excluded</option>
       </select>
       <input type="text" id="f-q" placeholder="Filter title…" style="width:180px">
+      <!-- sort options kept in sync with state.sort (issue #6) -->
+      <select id="f-sort" title="Sort results">
+        <option value="newest_first">Newest first</option>
+        <option value="oldest_first">Oldest first</option>
+        <option value="price_asc">Price: low → high</option>
+        <option value="price_desc">Price: high → low</option>
+      </select>
       <button class="btn small" id="f-refresh">&#8635; Refresh</button>
       <span class="spacer"></span>
       <span id="item-count" class="muted" style="font-size:12px"></span>
@@ -286,7 +293,7 @@ const api = {
   put: (u, b) => api.req('PUT', u, b),
   del: u => api.req('DELETE', u),
 };
-let state = {tab:'items', watchFilter:'all', status:'new', q:'', selected:new Set(), draftKws:[]};
+let state = {tab:'items', watchFilter:'all', status:'new', q:'', sort:'newest_first', selected:new Set(), draftKws:[]};
 let visibleIds = [];  // item_ids of the current result list (target of 'Select all')
 function emptyMsg(){
   const m = {active:'No items yet. Create a watch and it will search automatically,<br>or press <b>Refresh</b>.',
@@ -339,6 +346,7 @@ async function loadItems(){
   if (state.watchFilter !== 'all') params.set('watch_id', state.watchFilter);
   params.set('status', state.status);
   if (state.q) params.set('q', state.q);
+  params.set('sort', state.sort);
   const items = await api.get('/api/items?' + params);
   visibleIds = items.map(i => i.item_id);
   const showBulk = ['active', 'new', 'hidden'].includes(state.status);
@@ -440,6 +448,7 @@ $('#bulk-exclude').onclick = function(){
 };
 $('#f-refresh').onclick = () => loadItems().catch(e=>toast(e.message));
 $('#f-status').onchange = e => { state.status = e.target.value; state.selected.clear(); loadItems(); updateBulk(); };
+$('#f-sort').onchange = e => { state.sort = e.target.value; loadItems(); };
 $('#f-q').oninput = e => { state.q = e.target.value; loadItems(); };
 
 /* ---------------- watches ---------------- */
@@ -655,7 +664,8 @@ async function refresh(){
 }
 const curSel = $('#currency-sel');
 curSel.value = getCur();
-$('#f-status').value = state.status;  // keep dropdown in sync with the default view
+$('#f-status').value = state.status;  // keep dropdowns in sync with the default view
+$('#f-sort').value = state.sort;
 curSel.onchange = () => { localStorage.setItem('ew-currency', curSel.value); toast('Default currency: ' + curSel.value); };
 loadHeader(); refresh();
 setInterval(() => { loadHeader(); if (state.tab==='items') loadItems(); if (state.tab==='watches') loadWatches(); }, 30000);
