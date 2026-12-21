@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html as _html_mod
 import json
 import logging
 import random
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -235,6 +237,36 @@ class EbayClient:
             items = items[:400]
         return items
 
+    def get_description(
+        self, watch: Dict[str, Any], browse_item_id: Optional[str],
+        dry_run: bool = False,
+    ) -> Optional[str]:
+        """Item description via the per-item detail endpoint (the search
+        response has none). Only works with the opaque Browse itemId
+        (v1|...). Returns None on any failure or when not yet implemented.
+        """
+        if not browse_item_id:
+            return None
+        site = MARKET_TO_SITEID.get((watch.get("region") or EBAY_MARKETPLACE).upper(), "EBAY_US")
+        resp = self._http().get(
+            f"{EBAY_BASE_URL}/buy/browse/v1/item/{browse_item_id}",
+            headers={
+                "Authorization": f"Bearer {self._ensure_token()}",
+                "Accept": "application/json",
+                "X-EBAY-C-MARKETPLACE-ID": site,
+            },
+        )
+        if resp.status_code != 200:
+            log.warning("item detail %s -> HTTP %s", browse_item_id, resp.status_code)
+            return None
+        try:
+            d = resp.json()
+            text = (d.get("description") or d.get("shortDescription") or "").strip()
+            return _visible_text(text) or None
+        except (ValueError, AttributeError) as e:  # noqa: BLE001
+            log.warning("item detail %s unparsable: %s", browse_item_id, e)
+            return None
+
 
 # ===================================================================== mock
 class MockEbayClient:
@@ -275,7 +307,14 @@ class MockEbayClient:
             items.append(
                 {
                     "item_id": f"MOCK-{hashlib.md5(f'{keyword}|{i}'.encode()).hexdigest()[:10]}",
+                    # Opaque Browse API itemId form (v1|<numeric>|<revision>), as
+                    # returned by the real API and needed for detail lookups.
+                    "browse_item_id": f"v1|{10**11 + i * 7 + rng.randint(0, 6)}|{i}",
                     "title": f"{brand} {adj} {keyword.title()} {noun}{junk}",
+                    # Mirrors the real API: the *search* response carries no
+                    # description - it only exists via the per-item detail call
+                    # (get_description), so description matching is opt-in there.
+                    "description": f"{brand} {adj} {keyword.title()} {noun}. Ships in 1-2 days. {junk.strip(' ()') if junk else 'Genuine article.'}",
                     "price": price,
                     "currency": currency,
                     # Local placeholder (served by the app) so images show even
@@ -332,11 +371,43 @@ class MockEbayClient:
                 break
         return items
 
+    def get_description(
+        self, watch: Dict[str, Any], browse_item_id: Optional[str],
+        dry_run: bool = False,
+    ) -> Optional[str]:
+        """Mock stand-in for the per-item detail call: returns the description
+        generated alongside the catalog item (the search response itself has
+        none, mirroring the real API)."""
+        if not browse_item_id:
+            return None
+        m = re.fullmatch(r"v1\|(\d+)\|(\d+)", browse_item_id)
+        if not m:
+            return None
+        keyword = watch["keyword"].strip()
+        catalog = self._catalog(keyword, watch.get("region") or "US")
+        for it in catalog:
+            if it.get("browse_item_id") == browse_item_id:
+                return _visible_text(it.get("description")) or None
+        return None
+
 
 # ==================================================================== shared
 def _kw_hidden(title: str, keywords: List[str]) -> bool:
     t = (title or "").lower()
     return any(k.lower() in t for k in keywords if k and k.strip())
+
+
+def _desc_hidden(text: Optional[str], keywords: List[str]) -> bool:
+    """Hidden-keyword check against free text (e.g. an item description)."""
+    return _kw_hidden(text, keywords)
+
+
+def _visible_text(text: Optional[str]) -> str:
+    """Strip HTML markup so hidden keywords match the *visible* description
+    text, not tag/attribute soup (eBay descriptions are HTML)."""
+    if not text:
+        return ""
+    return _html_mod.unescape(re.sub(r"<[^>]+>", " ", text))
 
 
 def _in_price_range(price: Optional[float], watch: Dict[str, Any]) -> bool:
@@ -425,6 +496,9 @@ def _normalize_item(raw: Dict[str, Any], watch_id: str) -> Optional[Dict[str, An
     buying = raw.get("buyingOptions") or []
     return {
         "item_id": str(iid),
+        # The Browse API detail endpoint (/item/{itemId}) only accepts this
+        # opaque itemId form, not the legacy numeric id.
+        "browse_item_id": raw.get("itemId") or None,
         "title": raw.get("title", ""),
         "price": price_val,
         "currency": price.get("currency", ""),

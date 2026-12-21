@@ -195,7 +195,8 @@
         and for its duration (1 day / 1 week / 1 month / always). Newly found listings appear under
         <b>Items</b> as <span class="chip new">new</span>. You can <b>hide</b> an item (keeps it out of results,
         reversible), <b>exclude forever</b> (never shown again, even if it reappears in eBay results), or add
-        <b>hidden keywords</b> on a watch so matching titles are filtered automatically.
+        <b>hidden keywords</b> on a watch so matching titles are filtered automatically (optionally
+        matching descriptions too — that needs an extra per-item API call, so it's off by default).
         When a watch's duration elapses it is marked expired and stops running.
       </div>
     </div>
@@ -255,6 +256,10 @@
           <button class="btn small" id="w-kw-add">Add</button>
         </div>
         <div class="kws" id="w-kws"></div>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:8px;font-weight:400;cursor:pointer">
+          <input type="checkbox" id="w-match-desc" style="width:15px;height:15px">
+          <span>Match these in the item description too <span class="muted" style="font-size:12px">(opt-in — needs one extra API call per item per run)</span></span>
+        </label>
       </label>
     </div>
     <div class="err" id="w-err" hidden></div>
@@ -483,7 +488,7 @@ async function loadWatches(){
         <span class="pill ${w.status}">${w.status}</span>
         <span class="kw">${esc(w.keyword)}</span>
       </td>
-      <td class="sched">${schedText(w)} · ${durText(w)}${w.region ? ' · '+esc(w.region):''}${w.hidden_keywords?.length ? ' · '+w.hidden_keywords.length+' filter kw' : ''}</td>
+      <td class="sched">${schedText(w)} · ${durText(w)}${w.region ? ' · '+esc(w.region):''}${w.hidden_keywords?.length ? ' · '+w.hidden_keywords.length+' filter kw' : ''}${w.match_description ? ' · desc match' : ''}</td>
       <td class="muted">${counts.length} new</td>
       <td class="muted">last: ${ago(w.last_run_at)}${w.last_error ? ' <span style="color:var(--red)">'+esc(w.last_error.slice(0,60))+'</span>' : ''}</td>
       <td style="white-space:nowrap">
@@ -492,7 +497,7 @@ async function loadWatches(){
         <button class="btn small" data-a="${w.status==='active'?'pause':'resume'}">${w.status==='active'?'Pause':'Resume'}</button>
         <button class="btn small danger ${isArmed('watch:del:'+w.id)?'armed':''}" data-a="del">${isArmed('watch:del:'+w.id)?'Delete?':'Delete'}</button>
       </td>`;
-    row.querySelector('[data-a=run]').onclick = async () => { toast('Searching…'); try { const r = await api.post(`/api/watches/${w.id}/run`); toast(`Done: ${r.new} new, ${r.total_seen} seen` + (r.error?` (error: ${r.error})`:'')); loadWatches(); loadItems(); loadHeader(); } catch(e){ toast(e.message);} };
+    row.querySelector('[data-a=run]').onclick = async () => { toast('Searching…'); try { const r = await api.post(`/api/watches/${w.id}/run`); toast(`Done: ${r.new} new, ${r.total_seen} seen` + (r.desc_check_capped?` (description check capped at ${r.desc_checked ?? ''} items)`:'') + (r.error?` (error: ${r.error})`:'')); loadWatches(); loadItems(); loadHeader(); } catch(e){ toast(e.message);} };
     row.querySelector('[data-a=edit]').onclick = () => openWatchModal(w);
     row.querySelector('[data-a=pause],[data-a=resume]').onclick = async () => { await api.put(`/api/watches/${w.id}`, {status: w.status==='active'?'paused':'active'}); loadWatches(); loadHeader(); };
     row.querySelector('[data-a=del]').onclick = function(){
@@ -528,6 +533,7 @@ function openWatchModal(w){
   $('#w-hour').value = s.hour ?? 9;
   $('#w-minute').value = s.minute ?? 0;
   $('#w-duration').value = w?.duration || 'always';
+  $('#w-match-desc').checked = !!w?.match_description;
   state.draftKws = [...(w?.hidden_keywords || [])];
   renderDraftKws();
   $('#w-err').hidden = true;
@@ -568,6 +574,7 @@ $('#w-save').onclick = async () => {
     min_price: $('#w-min').value ? +$('#w-min').value : null,
     max_price: $('#w-max').value ? +$('#w-max').value : null,
     hidden_keywords: state.draftKws,
+    match_description: $('#w-match-desc').checked,
     duration: $('#w-duration').value,
     schedule: {
       frequency: freq,

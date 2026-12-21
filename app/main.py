@@ -77,6 +77,7 @@ class WatchIn(BaseModel):
     min_price: Optional[float] = Field(default=None, ge=0)
     max_price: Optional[float] = Field(default=None, ge=0)
     hidden_keywords: List[str] = []
+    match_description: bool = False  # also match hidden keywords against descriptions (per-item detail calls)
     schedule: ScheduleModel = ScheduleModel()
     duration: str = "always"  # day | week | month | always
 
@@ -103,6 +104,7 @@ class WatchPatch(BaseModel):
     min_price: Optional[float] = Field(default=None, ge=0)
     max_price: Optional[float] = Field(default=None, ge=0)
     hidden_keywords: Optional[List[str]] = None
+    match_description: Optional[bool] = None
     schedule: Optional[ScheduleModel] = None
     duration: Optional[str] = None
     status: Optional[str] = None

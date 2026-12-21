@@ -25,7 +25,11 @@ and packaged with Docker + GitHub Actions.
     status is used for items whose watch's duration has ended.)
 - **Hidden keywords** — per watch, add terms like `refurbished` or
   `for parts`; any returned title containing them is filtered automatically
-  (and existing items are reclassified immediately).
+  (and existing items are reclassified immediately). Optionally enable
+  **"match description too"** on a watch (issue #5): the Browse *search*
+  response contains no description, so this costs one extra per-item detail
+  call per run (capped by `DESC_CHECK_MAX`, default 100, to stay within
+  rate limits) — off by default.
 - **Run history** — every scheduled/manual run is logged with counts and
   errors.
 - **eBay Developer API** — uses the [Browse API](https://developer.ebay.com/develop/api/buy/browse_api)
