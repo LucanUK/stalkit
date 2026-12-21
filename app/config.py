@@ -65,6 +65,13 @@ if not MOCK_API:
 # Behavior
 MAX_PAGE_SIZE = int(os.environ.get("MAX_PAGE_SIZE", "100"))   # per-request eBay page size
 MAX_PAGES = int(os.environ.get("MAX_PAGES", "20"))            # per watch run
+# Opt-in "match description too" (issue #5): the Browse *search* response has no
+# description, so matching it needs a per-item detail call. This caps how many
+# items per run get that extra call (rate-limit safety); beyond it we skip the
+# description check for the rest and the run reports that it was capped.
+DESC_CHECK_MAX = int(os.environ.get("DESC_CHECK_MAX", "100"))
+# Polite delay (seconds) between per-item detail calls.
+DESC_CHECK_DELAY = float(os.environ.get("DESC_CHECK_DELAY", "0.05"))
 DEFAULT_INTERVAL_MINUTES = int(os.environ.get("DEFAULT_INTERVAL_MINUTES", "60"))
 
 # Which eBay sites to query (defaults to the marketplace in env).

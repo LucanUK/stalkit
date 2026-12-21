@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS watches (
     min_price         REAL,
     max_price         REAL,
     hidden_keywords   TEXT NOT NULL DEFAULT '[]',   -- JSON list: titles containing these are auto-excluded
+    match_description INTEGER NOT NULL DEFAULT 0,   -- opt-in: also match hidden keywords against the description (per-item detail calls)
     schedule          TEXT NOT NULL DEFAULT '{"frequency":"hourly","interval_minutes":60}',
     duration          TEXT NOT NULL DEFAULT 'always',
     duration_ends     TEXT,
@@ -36,6 +37,7 @@ CREATE TABLE IF NOT EXISTS watches (
 
 CREATE TABLE IF NOT EXISTS items (
     item_id         TEXT PRIMARY KEY,
+    browse_item_id  TEXT,                          -- Browse API itemId (v1|...) needed for the per-item detail call
     title           TEXT NOT NULL,
     price           REAL,
     currency        TEXT,
@@ -126,9 +128,13 @@ class DB:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(items)").fetchall()}
             if "hidden_reason" not in cols:
                 conn.execute("ALTER TABLE items ADD COLUMN hidden_reason TEXT")
+            if "browse_item_id" not in cols:
+                conn.execute("ALTER TABLE items ADD COLUMN browse_item_id TEXT")
             wcols = {r[1] for r in conn.execute("PRAGMA table_info(watches)").fetchall()}
             if "hidden_keywords" not in wcols:
                 conn.execute("ALTER TABLE watches ADD COLUMN hidden_keywords TEXT NOT NULL DEFAULT '[]'")
+            if "match_description" not in wcols:
+                conn.execute("ALTER TABLE watches ADD COLUMN match_description INTEGER NOT NULL DEFAULT 0")
 
     def _conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -165,11 +171,12 @@ class DB:
             conn.execute(
                 """INSERT INTO watches
                    (id, keyword, region, category_id, min_price, max_price, hidden_keywords,
-                    schedule, duration, duration_ends, status, created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    match_description, schedule, duration, duration_ends, status, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     d["id"], d["keyword"], d.get("region", "US"), d.get("category_id") or None,
-                    d.get("min_price"), d.get("max_price"), d["hidden_keywords"], d["schedule"],
+                    d.get("min_price"), d.get("max_price"), d["hidden_keywords"],
+                    1 if d.get("match_description") else 0, d["schedule"],
                     d.get("duration", "always"), d.get("duration_ends") or None,
                     d.get("status", "active"), now, now,
                 ),
@@ -297,19 +304,20 @@ class DB:
 
     def upsert_item(
         self, watch_id: str, data: Dict[str, Any], hidden_keywords: Optional[List[str]] = None,
-        now: Optional[str] = None,
+        now: Optional[str] = None, desc_hidden: bool = False,
     ) -> str:
         """Insert or refresh an item.
 
         Returns one of: 'new' | 'resurfaced' | 'hidden' | 'updated'.
-        Items matching the watch's hidden keywords are stored hidden (reason=keyword)
-        so they never appear in the user's results; user-hidden, excluded and
-        expired items are left untouched so they stay out of the results.
+        Items matching the watch's hidden keywords (title, or description when
+        `desc_hidden` is set) are stored hidden (reason=keyword) so they never
+        appear in the user's results; user-hidden, excluded and expired items
+        are left untouched so they stay out of the results.
         """
         now = now or self.now_iso()
         iid = data["item_id"]
         hidden_keywords = hidden_keywords or []
-        kw_hidden = self._kw_hidden(data.get("title"), hidden_keywords)
+        kw_hidden = self._kw_hidden(data.get("title"), hidden_keywords) or desc_hidden
 
         with self._write() as conn:
             existing = conn.execute(
@@ -320,13 +328,13 @@ class DB:
                 if kw_hidden:
                     conn.execute(
                         """INSERT INTO items
-                           (item_id, title, price, currency, image_url, item_url, condition,
+                           (item_id, browse_item_id, title, price, currency, image_url, item_url, condition,
                             shipping_cost, shipping_free, location, seller_name, seller_rating,
                             best_offer, listings_count, watch_id, first_seen_at, last_seen_at,
                             status, hidden_reason, hidden_at, created_at)
-                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (
-                            iid, data.get("title"), data.get("price"), data.get("currency"),
+                            iid, data.get("browse_item_id"), data.get("title"), data.get("price"), data.get("currency"),
                             data.get("image_url"), data.get("item_url"), data.get("condition"),
                             data.get("shipping_cost"), 1 if data.get("shipping_free") else 0,
                             data.get("location"), data.get("seller_name"), data.get("seller_rating"),
@@ -337,13 +345,13 @@ class DB:
                     return "hidden"
                 conn.execute(
                     """INSERT INTO items
-                       (item_id, title, price, currency, image_url, item_url, condition,
+                       (item_id, browse_item_id, title, price, currency, image_url, item_url, condition,
                         shipping_cost, shipping_free, location, seller_name, seller_rating,
                         best_offer, listings_count, watch_id, first_seen_at, last_seen_at,
                         status, created_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
-                        iid, data.get("title"), data.get("price"), data.get("currency"),
+                        iid, data.get("browse_item_id"), data.get("title"), data.get("price"), data.get("currency"),
                         data.get("image_url"), data.get("item_url"), data.get("condition"),
                         data.get("shipping_cost"), 1 if data.get("shipping_free") else 0,
                         data.get("location"), data.get("seller_name"), data.get("seller_rating"),
@@ -371,12 +379,13 @@ class DB:
 
             # Refresh listing details for items that can appear in results.
             conn.execute(
-                """UPDATE items SET title=?, price=?, currency=?, image_url=?, item_url=?,
-                   condition=?, shipping_cost=?, shipping_free=?, location=?, seller_name=?,
-                   seller_rating=?, best_offer=?, listings_count=?, last_seen_at=?
+                """UPDATE items SET browse_item_id=COALESCE(?, browse_item_id), title=?, price=?,
+                   currency=?, image_url=?, item_url=?, condition=?, shipping_cost=?,
+                   shipping_free=?, location=?, seller_name=?, seller_rating=?, best_offer=?,
+                   listings_count=?, last_seen_at=?
                    WHERE item_id=?""",
                 (
-                    data.get("title"), data.get("price"), data.get("currency"),
+                    data.get("browse_item_id"), data.get("title"), data.get("price"), data.get("currency"),
                     data.get("image_url"), data.get("item_url"), data.get("condition"),
                     data.get("shipping_cost"), 1 if data.get("shipping_free") else 0,
                     data.get("location"), data.get("seller_name"), data.get("seller_rating"),

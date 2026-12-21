@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
@@ -13,7 +14,7 @@ from apscheduler.triggers.date import DateTrigger
 
 from . import config
 from . import db as dbmod
-from .ebay_client import get_client
+from .ebay_client import _desc_hidden, get_client
 
 log = logging.getLogger("scheduler")
 
@@ -101,10 +102,40 @@ def run_watch(watch_id: str, manual: bool = False, dry_run: bool = False) -> Dic
         items = get_client().search_watch(w, hidden_keywords=[], dry_run=dry_run)
         summary["total_seen"] = len(items)
         hidden_kws = w.get("hidden_keywords") or []
+
+        # Opt-in description matching (issue #5): the Browse search response has
+        # no description, so each checked item needs one extra per-item detail
+        # call. Capped per run (DESC_CHECK_MAX) to stay within rate limits; items
+        # beyond the cap are title-checked only this run. A dry run never pays
+        # for these extra calls.
+        desc_flags: Dict[str, bool] = {}
+        if not dry_run and hidden_kws and w.get("match_description") and config.DESC_CHECK_MAX > 0:
+            cap = config.DESC_CHECK_MAX
+            if len(items) > cap:
+                summary["desc_check_capped"] = True
+                summary["desc_check_skipped"] = len(items) - cap
+                log.info(
+                    "watch %s: description check capped at %d of %d items",
+                    watch_id, cap, len(items),
+                )
+            checked = 0
+            client = get_client()
+            for it in items:
+                if checked >= cap:
+                    break
+                desc = client.get_description(w, it.get("browse_item_id"))
+                desc_flags[it["item_id"]] = bool(desc and _desc_hidden(desc, hidden_kws))
+                checked += 1
+                if config.DESC_CHECK_DELAY > 0:
+                    time.sleep(config.DESC_CHECK_DELAY)
+            summary["desc_checked"] = checked
+
         found_new: list[str] = []
         found_resurfaced: list[str] = []
         for it in items:
-            result = db.upsert_item(watch_id, it, hidden_keywords=hidden_kws)
+            result = db.upsert_item(
+                watch_id, it, hidden_keywords=hidden_kws, desc_hidden=desc_flags.get(it["item_id"], False),
+            )
             summary[result] = summary.get(result, 0) + 1
             if result == "new":
                 found_new.append(it["item_id"])
