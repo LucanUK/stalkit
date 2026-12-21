@@ -334,11 +334,12 @@ def list_items(
     watch_id: Optional[str] = None,
     status: str = "active",
     q: Optional[str] = None,
+    sort: str = "newest_first",  # newest_first | oldest_first | price_asc | price_desc
 ) -> List[Dict[str, Any]]:
     db = dbmod.get_db()
     if watch_id:
         _get_watch_or_404(watch_id)
-    items = db.list_items(watch_id=watch_id, status=status)
+    items = db.list_items(watch_id=watch_id, status=status, sort=sort)
     if q:
         ql = q.lower()
         items = [i for i in items if ql in (i.get("title") or "").lower() or ql in (i.get("watch_keyword") or "").lower()]

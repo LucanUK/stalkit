@@ -209,12 +209,23 @@ class DB:
         row = self._conn().execute("SELECT * FROM items WHERE item_id=?", (item_id,)).fetchone()
         return dict(row) if row else None
 
+    # Item-list ordering (see the Items tab sort dropdown). The default keeps
+    # new items first and within that the newest first; the price orders sort
+    # by price and push items with no known price to the bottom.
+    ITEM_SORTS = (
+        "newest_first",
+        "oldest_first",
+        "price_asc",
+        "price_desc",
+    )
+
     def list_items(
         self,
         watch_id: Optional[str] = None,
         status: str = "active",  # active(new+hidden) | new | hidden | expired | all
         include_hidden: bool = True,
         limit: int = 500,
+        sort: str = "newest_first",
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
         args: List[Any] = []
@@ -229,15 +240,36 @@ class DB:
         if not include_hidden and status in ("active", "new"):
             clauses.append("i.status != 'hidden'")
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        order = self._items_order_by(sort)
         rows = self._conn().execute(
             f"""SELECT i.*, w.keyword AS watch_keyword, w.status AS watch_status
                 FROM items i JOIN watches w ON w.id=i.watch_id
                 {where}
-                ORDER BY CASE i.status WHEN 'new' THEN 0 ELSE 1 END, i.first_seen_at DESC
+                ORDER BY {order}
                 LIMIT ?""",
             (*args, limit),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    @staticmethod
+    def _items_order_by(sort: str) -> str:
+        """Build the ORDER BY for list_items. Unknown values fall back to the
+        default (new items first, then newest). Price orders keep items with no
+        price last (NULLS LAST)."""
+        if sort == "oldest_first":
+            return "CASE i.status WHEN 'new' THEN 0 ELSE 1 END, i.first_seen_at ASC"
+        if sort == "price_asc":
+            return (
+                "CASE i.status WHEN 'new' THEN 0 ELSE 1 END, "
+                "CASE WHEN i.price IS NULL THEN 1 ELSE 0 END, i.price ASC"
+            )
+        if sort == "price_desc":
+            return (
+                "CASE i.status WHEN 'new' THEN 0 ELSE 1 END, "
+                "CASE WHEN i.price IS NULL THEN 1 ELSE 0 END, i.price DESC"
+            )
+        # default: newest_first (and the legacy behaviour)
+        return "CASE i.status WHEN 'new' THEN 0 ELSE 1 END, i.first_seen_at DESC"
 
     def item_counts(self, watch_id: Optional[str] = None) -> Dict[str, int]:
         args: List[Any] = []
