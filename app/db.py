@@ -336,20 +336,23 @@ class DB:
 
     def upsert_item(
         self, watch_id: str, data: Dict[str, Any], hidden_keywords: Optional[List[str]] = None,
-        now: Optional[str] = None, desc_hidden: bool = False,
+        now: Optional[str] = None, desc_hidden: bool = False, ended: bool = False,
     ) -> str:
         """Insert or refresh an item.
 
         Returns one of: 'new' | 'resurfaced' | 'hidden' | 'updated'.
         Items matching the watch's hidden keywords (title, or description when
         `desc_hidden` is set) are stored hidden (reason=keyword) so they never
-        appear in the user's results; user-hidden, excluded and expired items
-        are left untouched so they stay out of the results.
+        appear in the user's results. Items that have sold/ended (price 0.00,
+        `ended=True`, issue #9) are kept out of results too - stored/updated as
+        hidden (reason=ended). User-hidden, excluded and expired items are left
+        untouched so they stay out of the results.
         """
         now = now or self.now_iso()
         iid = data["item_id"]
         hidden_keywords = hidden_keywords or []
         kw_hidden = self._kw_hidden(data.get("title"), hidden_keywords) or desc_hidden
+        ended = bool(ended or data.get("ended"))
 
         with self._write() as conn:
             existing = conn.execute(
@@ -357,7 +360,8 @@ class DB:
             ).fetchone()
 
             if existing is None:
-                if kw_hidden:
+                if kw_hidden or ended:
+                    reason = "keyword" if kw_hidden else "ended"  # issue #9: sold/ended
                     conn.execute(
                         """INSERT INTO items
                            (item_id, browse_item_id, title, price, currency, image_url, item_url, condition,
@@ -371,7 +375,7 @@ class DB:
                             data.get("shipping_cost"), 1 if data.get("shipping_free") else 0,
                             data.get("location"), data.get("seller_name"), data.get("seller_rating"),
                             1 if data.get("best_offer") else 0, 1, watch_id, now, now,
-                            "hidden", "keyword", now, now,
+                            "hidden", reason, now, now,
                         ),
                     )
                     return "hidden"
@@ -426,9 +430,23 @@ class DB:
                     now, iid,
                 ),
             )
+            # Sold/ended takes priority (issue #9): an item that has just sold
+            # (price dropped to 0.00) is kept out of the user's results; one
+            # that is no longer 0.00 resurfaces.
+            if ended:
+                if status != "hidden" or reason != "ended":
+                    conn.execute(
+                        "UPDATE items SET status='hidden', hidden_reason='ended', hidden_at=? WHERE item_id=?",
+                        (now, iid),
+                    )
+                    return "hidden"
+                return "updated"
             if status == "hidden" and reason == "keyword":
                 if kw_hidden:
                     return "updated"
+                conn.execute("UPDATE items SET status='new', hidden_reason=NULL, hidden_at=NULL WHERE item_id=?", (iid,))
+                return "resurfaced"
+            if status == "hidden" and reason == "ended":
                 conn.execute("UPDATE items SET status='new', hidden_reason=NULL, hidden_at=NULL WHERE item_id=?", (iid,))
                 return "resurfaced"
             if status == "new" and kw_hidden:

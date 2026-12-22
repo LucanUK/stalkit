@@ -369,7 +369,7 @@ async function loadItems(){
       <div class="body">
         <div style="display:flex;gap:6px;align-items:center">
           ${showBulk ? `<input type="checkbox" data-sel="${esc(it.item_id)}" ${state.selected.has(it.item_id)?'checked':''}>` : ''}
-          <span class="chip ${it.status}">${it.status}${it.hidden_reason==='keyword'?' (filter)':''}</span>
+          <span class="chip ${it.status}">${it.status}${it.hidden_reason==='keyword'?' (filter)':''}${it.hidden_reason==='ended'?' · sold':''}</span>
           ${free}
           ${it.best_offer?'<span class="chip">best offer</span>':''}
           <span class="spacer" style="flex:1"></span>
