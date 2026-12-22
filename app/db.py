@@ -17,7 +17,8 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS watches (
     id                TEXT PRIMARY KEY,
     keyword           TEXT NOT NULL COLLATE NOCASE,
-    region            TEXT NOT NULL DEFAULT 'US',
+    region            TEXT NOT NULL DEFAULT 'US',   -- primary market (kept for legacy single-market watches)
+    markets           TEXT NOT NULL DEFAULT '[]',   -- JSON list: markets searched per run (issue #10)
     category_id       TEXT,
     min_price         REAL,
     max_price         REAL,
@@ -50,6 +51,11 @@ CREATE TABLE IF NOT EXISTS items (
     seller_name     TEXT,
     seller_rating   REAL,
     best_offer      INTEGER NOT NULL DEFAULT 0,
+    is_auction      INTEGER NOT NULL DEFAULT 0,      -- 1 when the listing is (or is also) an auction (issue #11)
+    auction_price   REAL,                            -- current auction bid, null when not an auction (issue #11)
+    bid_count       INTEGER NOT NULL DEFAULT 0,
+    item_end_date   TEXT,                            -- auction end (ISO), null when unknown
+    item_market     TEXT,                            -- market this listing came from (issue #10)
     listings_count  INTEGER NOT NULL DEFAULT 1,
     watch_id        TEXT NOT NULL REFERENCES watches(id) ON DELETE CASCADE,
     first_seen_at   TEXT NOT NULL,
@@ -97,23 +103,53 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 """
 
-WATCH_JSON_FIELDS = ("schedule", "hidden_keywords")
+WATCH_JSON_FIELDS = ("schedule", "hidden_keywords", "markets")
 
 
 def _serialize_watch(d: Dict[str, Any]) -> Dict[str, Any]:
     d = dict(d)
     d["schedule"] = json.dumps(d.get("schedule") or {"frequency": "hourly", "interval_minutes": 60})
     d["hidden_keywords"] = json.dumps(d.get("hidden_keywords") or [])
+    # Multi-market (issue #10): normalise to a deduped list. Legacy watches
+    # (no markets stored) fall back to their single `region` so every watch
+    # has at least one market to search.
+    d["markets"] = json.dumps(_normalize_markets(d.get("markets") or [(d.get("region") or "US").upper()]))
     return d
+
+
+def _normalize_markets(mkts: Any) -> List[str]:
+    """Uppercase + de-dupe a market list, preserving order."""
+    seen: set = set()
+    out: List[str] = []
+    for m in (mkts or []):
+        m = str(m).strip().upper()
+        if m and m not in seen:
+            seen.add(m)
+            out.append(m)
+    return out
+
+
+def watch_markets(w: Dict[str, Any]) -> List[str]:
+    """The list of markets a watch searches, in order (issue #10).
+
+    A legacy watch stored only a single `region` (markets = '[]'); treat that
+    as a one-element market list so old watches behave exactly as before."""
+    mkts = w.get("markets")
+    if not mkts:
+        return [(w.get("region") or "US").upper()]
+    return [m for m in mkts if m]
 
 
 def _deserialize_watch(row: Dict[str, Any]) -> Dict[str, Any]:
     row = dict(row)
     for f in WATCH_JSON_FIELDS:
         try:
-            row[f] = json.loads(row.get(f) or ("[]" if f == "hidden_keywords" else "{}"))
+            row[f] = json.loads(row.get(f) or ("[]" if f in ("hidden_keywords", "markets") else "{}"))
         except (json.JSONDecodeError, TypeError):
-            row[f] = [] if f == "hidden_keywords" else {}
+            row[f] = []
+    # Keep the deserialised markets list consistent (legacy '[]' -> [region])
+    if not row.get("markets"):
+        row["markets"] = [(row.get("region") or "US").upper()]
     return row
 
 
@@ -135,6 +171,20 @@ class DB:
                 conn.execute("ALTER TABLE watches ADD COLUMN hidden_keywords TEXT NOT NULL DEFAULT '[]'")
             if "match_description" not in wcols:
                 conn.execute("ALTER TABLE watches ADD COLUMN match_description INTEGER NOT NULL DEFAULT 0")
+            # issue #10: multi-market watches (JSON list of market codes)
+            if "markets" not in wcols:
+                conn.execute("ALTER TABLE watches ADD COLUMN markets TEXT NOT NULL DEFAULT '[]'")
+            # issue #11: auction flag/price display + issue #10 market tag
+            if "is_auction" not in cols:
+                conn.execute("ALTER TABLE items ADD COLUMN is_auction INTEGER NOT NULL DEFAULT 0")
+            if "auction_price" not in cols:
+                conn.execute("ALTER TABLE items ADD COLUMN auction_price REAL")
+            if "bid_count" not in cols:
+                conn.execute("ALTER TABLE items ADD COLUMN bid_count INTEGER NOT NULL DEFAULT 0")
+            if "item_end_date" not in cols:
+                conn.execute("ALTER TABLE items ADD COLUMN item_end_date TEXT")
+            if "item_market" not in cols:
+                conn.execute("ALTER TABLE items ADD COLUMN item_market TEXT")
 
     def _conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -170,11 +220,11 @@ class DB:
         with self._write() as conn:
             conn.execute(
                 """INSERT INTO watches
-                   (id, keyword, region, category_id, min_price, max_price, hidden_keywords,
+                   (id, keyword, region, markets, category_id, min_price, max_price, hidden_keywords,
                     match_description, schedule, duration, duration_ends, status, created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
-                    d["id"], d["keyword"], d.get("region", "US"), d.get("category_id") or None,
+                    d["id"], d["keyword"], d.get("region", "US"), d["markets"], d.get("category_id") or None,
                     d.get("min_price"), d.get("max_price"), d["hidden_keywords"],
                     1 if d.get("match_description") else 0, d["schedule"],
                     d.get("duration", "always"), d.get("duration_ends") or None,
@@ -197,6 +247,8 @@ class DB:
             fields["schedule"] = json.dumps(fields["schedule"])
         if "hidden_keywords" in fields and fields["hidden_keywords"] is not None:
             fields["hidden_keywords"] = json.dumps(fields["hidden_keywords"])
+        if "markets" in fields and fields["markets"] is not None:
+            fields["markets"] = json.dumps(_normalize_markets(fields["markets"]))
         for k in ("category_id", "duration_ends", "last_error"):
             if k in fields and not fields[k]:
                 fields[k] = None
@@ -218,12 +270,16 @@ class DB:
 
     # Item-list ordering (see the Items tab sort dropdown). The default keeps
     # new items first and within that the newest first; the price orders sort
-    # by price and push items with no known price to the bottom.
+    # by price and push items with no known price to the bottom. The
+    # auction_price orders (issue #11) sort by the current bid and push
+    # non-auction items (no bid) to the bottom.
     ITEM_SORTS = (
         "newest_first",
         "oldest_first",
         "price_asc",
         "price_desc",
+        "auction_asc",
+        "auction_desc",
     )
 
     def list_items(
@@ -262,7 +318,8 @@ class DB:
     def _items_order_by(sort: str) -> str:
         """Build the ORDER BY for list_items. Unknown values fall back to the
         default (new items first, then newest). Price orders keep items with no
-        price last (NULLS LAST)."""
+        price last (NULLS LAST); auction orders (issue #11) keep non-auctions
+        (no current bid) last."""
         if sort == "oldest_first":
             return "CASE i.status WHEN 'new' THEN 0 ELSE 1 END, i.first_seen_at ASC"
         if sort == "price_asc":
@@ -274,6 +331,16 @@ class DB:
             return (
                 "CASE i.status WHEN 'new' THEN 0 ELSE 1 END, "
                 "CASE WHEN i.price IS NULL THEN 1 ELSE 0 END, i.price DESC"
+            )
+        if sort == "auction_asc":
+            return (
+                "CASE i.status WHEN 'new' THEN 0 ELSE 1 END, "
+                "CASE WHEN i.auction_price IS NULL THEN 1 ELSE 0 END, i.auction_price ASC"
+            )
+        if sort == "auction_desc":
+            return (
+                "CASE i.status WHEN 'new' THEN 0 ELSE 1 END, "
+                "CASE WHEN i.auction_price IS NULL THEN 1 ELSE 0 END, i.auction_price DESC"
             )
         # default: newest_first (and the legacy behaviour)
         return "CASE i.status WHEN 'new' THEN 0 ELSE 1 END, i.first_seen_at DESC"
@@ -334,6 +401,19 @@ class DB:
         t = (title or "").lower()
         return any(k.lower() in t for k in keywords if k and k.strip())
 
+    @staticmethod
+    def _item_extra(data: Dict[str, Any]) -> Dict[str, Any]:
+        """Derived columns stored per item (issue #10 market tag + #11 auction
+        prices): the current bid (None for non-auctions), bid count, auction
+        end date and the market the listing came from."""
+        return {
+            "is_auction": 1 if data.get("is_auction") else 0,
+            "auction_price": data.get("auction_price"),
+            "bid_count": int(data.get("bid_count") or 0),
+            "item_end_date": data.get("item_end_date") or None,
+            "item_market": data.get("item_market") or None,
+        }
+
     def upsert_item(
         self, watch_id: str, data: Dict[str, Any], hidden_keywords: Optional[List[str]] = None,
         now: Optional[str] = None, desc_hidden: bool = False, ended: bool = False,
@@ -353,6 +433,7 @@ class DB:
         hidden_keywords = hidden_keywords or []
         kw_hidden = self._kw_hidden(data.get("title"), hidden_keywords) or desc_hidden
         ended = bool(ended or data.get("ended"))
+        extra = self._item_extra(data)
 
         with self._write() as conn:
             existing = conn.execute(
@@ -366,15 +447,18 @@ class DB:
                         """INSERT INTO items
                            (item_id, browse_item_id, title, price, currency, image_url, item_url, condition,
                             shipping_cost, shipping_free, location, seller_name, seller_rating,
-                            best_offer, listings_count, watch_id, first_seen_at, last_seen_at,
+                            best_offer, is_auction, auction_price, bid_count, item_end_date, item_market,
+                            listings_count, watch_id, first_seen_at, last_seen_at,
                             status, hidden_reason, hidden_at, created_at)
-                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (
                             iid, data.get("browse_item_id"), data.get("title"), data.get("price"), data.get("currency"),
                             data.get("image_url"), data.get("item_url"), data.get("condition"),
                             data.get("shipping_cost"), 1 if data.get("shipping_free") else 0,
                             data.get("location"), data.get("seller_name"), data.get("seller_rating"),
-                            1 if data.get("best_offer") else 0, 1, watch_id, now, now,
+                            1 if data.get("best_offer") else 0,
+                            extra["is_auction"], extra["auction_price"], extra["bid_count"], extra["item_end_date"], extra["item_market"],
+                            1, watch_id, now, now,
                             "hidden", reason, now, now,
                         ),
                     )
@@ -383,15 +467,18 @@ class DB:
                     """INSERT INTO items
                        (item_id, browse_item_id, title, price, currency, image_url, item_url, condition,
                         shipping_cost, shipping_free, location, seller_name, seller_rating,
-                        best_offer, listings_count, watch_id, first_seen_at, last_seen_at,
+                        best_offer, is_auction, auction_price, bid_count, item_end_date, item_market,
+                        listings_count, watch_id, first_seen_at, last_seen_at,
                         status, created_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         iid, data.get("browse_item_id"), data.get("title"), data.get("price"), data.get("currency"),
                         data.get("image_url"), data.get("item_url"), data.get("condition"),
                         data.get("shipping_cost"), 1 if data.get("shipping_free") else 0,
                         data.get("location"), data.get("seller_name"), data.get("seller_rating"),
-                        1 if data.get("best_offer") else 0, 1, watch_id, now, now, "new", now,
+                        1 if data.get("best_offer") else 0,
+                        extra["is_auction"], extra["auction_price"], extra["bid_count"], extra["item_end_date"], extra["item_market"],
+                        1, watch_id, now, now, "new", now,
                     ),
                 )
                 return "new"
@@ -414,10 +501,14 @@ class DB:
                 return "updated"
 
             # Refresh listing details for items that can appear in results.
+            # auction_price/bid_count/item_end_date are refreshed unconditionally
+            # so a live bid change is always visible (issue #11); item_market
+            # keeps its stored value when a later response omits it.
             conn.execute(
                 """UPDATE items SET browse_item_id=COALESCE(?, browse_item_id), title=?, price=?,
                    currency=?, image_url=?, item_url=?, condition=?, shipping_cost=?,
                    shipping_free=?, location=?, seller_name=?, seller_rating=?, best_offer=?,
+                   is_auction=?, auction_price=?, bid_count=?, item_end_date=?, item_market=COALESCE(?, item_market),
                    listings_count=?, last_seen_at=?
                    WHERE item_id=?""",
                 (
@@ -426,6 +517,7 @@ class DB:
                     data.get("shipping_cost"), 1 if data.get("shipping_free") else 0,
                     data.get("location"), data.get("seller_name"), data.get("seller_rating"),
                     1 if data.get("best_offer") else 0,
+                    extra["is_auction"], extra["auction_price"], extra["bid_count"], extra["item_end_date"], extra["item_market"],
                     (existing["listings_count"] or 0) + 1,
                     now, iid,
                 ),

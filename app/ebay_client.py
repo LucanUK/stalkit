@@ -12,13 +12,28 @@ Marketplace is set via the X-EBAY-C-MARKETPLACE-ID header, e.g. EBAY_GB
 Both clients expose: search_watch(watch, hidden_keywords) -> normalized items,
 and is_ready()/auth_info() for the UI.
 
+Auction prices (issue #11): the Browse `item_summary/search` response
+*already* carries both prices in one call (verified live) - the top-level
+`price` is the buy-it-now price and `currentBidPrice` is the current auction
+bid (plus `bidCount` and `itemEndDate`). So auctions are now included in the
+search (the filter is FIXED_PRICE|BEST_OFFER|AUCTION) and each normalized item
+carries `price` (buy-it-now), `auction_price` (current bid), `bid_count`,
+`is_auction` and `item_end_date`. No per-item detail call is needed.
+
+Multi-market watches (issue #10): a watch stores a list of markets (the
+`markets` field; a legacy watch's single `region` is treated as a one-element
+list). `search_watch` queries each market in turn (its own
+X-EBAY-C-MARKETPLACE-ID header + priceCurrency), merges the results and tags
+each item with the `item_market` it came from, so one watch can cover several
+countries at once.
+
 Sold/ended detection (issue #9): the Browse `item_summary/search` response has
 NO per-item status field (verified live - neither the summary nor the item
-detail endpoint returns one). Since search is constrained to
-FIXED_PRICE|BEST_OFFER, a *live* listing always carries a real price, so a
-listing whose price has dropped to 0.00 is an ended/sold one (the classic
-"0.00" symptom). Such items are flagged in the normalized item and kept out
-of the user's results by db.upsert_item (status 'hidden', reason 'ended').
+detail endpoint returns one). A *live* listing always carries a real price, so
+a listing whose price (or, for an auction, its current bid) has dropped to
+0.00 is an ended/sold one (the classic "0.00" symptom). Such items are flagged
+in the normalized item and kept out of the user's results by db.upsert_item
+(status 'hidden', reason 'ended').
 """
 from __future__ import annotations
 
@@ -29,7 +44,7 @@ import json
 import logging
 import random
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -69,6 +84,11 @@ MARKET_CURRENCY = {
     "IT": "EUR", "NL": "EUR", "IE": "EUR", "AT": "EUR", "BE": "EUR",
     "CH": "CHF", "PL": "PLN", "AU": "AUD", "CA": "CAD",
 }
+
+# Markets a watch may be created for (the UI's multi-market picker, issue
+# #10). These are the common eBay storefronts; the full MARKET_TO_SITEID map
+# above is used to resolve the X-EBAY-C-MARKETPLACE-ID header.
+SUPPORTED_MARKETS = ("US", "GB", "DE", "FR", "ES", "IT", "AU", "CA")
 
 
 def _now_iso() -> str:
@@ -193,10 +213,59 @@ class EbayClient:
         hidden_keywords: List[str],
         dry_run: bool = False,
     ) -> List[Dict[str, Any]]:
+        """Search every market the watch covers and merge the results.
+
+        Multi-market (issue #10): `watch["markets"]` is the list of market
+        codes (a legacy watch has just its single `region`). Each market is
+        queried with its own X-EBAY-C-MARKETPLACE-ID header + priceCurrency
+        and its items are tagged with `item_market`, so one watch can cover
+        several countries at once. A per-market failure is logged and skipped
+        so one bad market doesn't sink the whole run; if every market fails
+        the last error is re-raised.
+        """
+        from .db import watch_markets
+
+        keyword = watch["keyword"].strip()
+        markets = watch_markets(watch)
         items: List[Dict[str, Any]] = []
         seen: set[str] = set()
-        keyword = watch["keyword"].strip()
-        region = (watch.get("region") or EBAY_MARKETPLACE).upper()
+        last_error: Optional[Exception] = None
+
+        for market in markets:
+            try:
+                page_items = self._search_market(watch, market, keyword, hidden_keywords, dry_run)
+            except Exception as e:  # noqa: BLE001
+                last_error = e
+                log.warning("watch %s: market %s search failed: %s", watch["id"], market, e)
+                continue
+            for norm in page_items:
+                if norm["item_id"] in seen:
+                    continue
+                seen.add(norm["item_id"])
+                norm["item_market"] = market
+                items.append(norm)
+
+        if not markets:
+            return []
+        if not items and last_error is not None:
+            raise last_error
+
+        if len(items) > 400:  # keep best-match ordering, cap what we store
+            items = items[:400]
+        return items
+
+    def _search_market(
+        self,
+        watch: Dict[str, Any],
+        market: str,
+        keyword: str,
+        hidden_keywords: List[str],
+        dry_run: bool,
+    ) -> List[Dict[str, Any]]:
+        """Run the Browse search for a single market and return normalized
+        items (title/price filtered). `market` is a short code such as 'GB'.
+        """
+        region = (market or watch.get("region") or EBAY_MARKETPLACE).upper()
         site = MARKET_TO_SITEID.get(region, "EBAY_US")
         currency = MARKET_CURRENCY.get(region, "USD")
 
@@ -205,6 +274,8 @@ class EbayClient:
         if flt:
             params["filter"] = flt
 
+        items: List[Dict[str, Any]] = []
+        seen: set[str] = set()
         offset = 0
         for page in range(MAX_PAGES):
             params["offset"] = offset
@@ -218,7 +289,7 @@ class EbayClient:
                 },
             )
             if resp.status_code != 200:
-                raise RuntimeError(f"eBay Browse API {resp.status_code}: {resp.text[:300]}")
+                raise RuntimeError(f"eBay Browse API ({region}) {resp.status_code}: {resp.text[:300]}")
             data = resp.json()
 
             page_items = data.get("itemSummaries", [])
@@ -241,21 +312,23 @@ class EbayClient:
                 # Only fetch the first page for "test now"
                 break
 
-        if len(items) > 400:  # keep best-match ordering, cap what we store
-            items = items[:400]
         return items
 
     def get_description(
         self, watch: Dict[str, Any], browse_item_id: Optional[str],
-        dry_run: bool = False,
+        dry_run: bool = False, market: Optional[str] = None,
     ) -> Optional[str]:
         """Item description via the per-item detail endpoint (the search
         response has none). Only works with the opaque Browse itemId
         (v1|...). Returns None on any failure or when not yet implemented.
+
+        `market` is the market the item was found in (issue #10); it falls
+        back to the watch's region for single-market watches.
         """
         if not browse_item_id:
             return None
-        site = MARKET_TO_SITEID.get((watch.get("region") or EBAY_MARKETPLACE).upper(), "EBAY_US")
+        region = (market or watch.get("region") or EBAY_MARKETPLACE).upper()
+        site = MARKET_TO_SITEID.get(region, "EBAY_US")
         resp = self._http().get(
             f"{EBAY_BASE_URL}/buy/browse/v1/item/{browse_item_id}",
             headers={
@@ -287,11 +360,20 @@ class MockEbayClient:
     def __init__(self) -> None:
         self._counter = 0
 
-    def _seeded(self, keyword: str) -> random.Random:
-        return random.Random(hashlib.md5(keyword.strip().lower().encode()).hexdigest())
+    def _seeded(self, seed: str) -> random.Random:
+        return random.Random(hashlib.md5(seed.strip().lower().encode()).hexdigest())
+
+    @staticmethod
+    def _item_id(keyword: str, region: str, i: int) -> str:
+        # Per-market id: the same product listed on GB and US is two different
+        # listings (two item ids), like the real API.
+        return f"MOCK-{hashlib.md5(f'{keyword}|{region}|{i}'.encode()).hexdigest()[:10]}"
 
     def _catalog(self, keyword: str, region: str = "US") -> List[Dict[str, Any]]:
-        rng = self._seeded(keyword)
+        # Seeded by keyword + market so each market has its own (deterministic)
+        # catalog, mirroring multi-market watches (issue #10).
+        region = (region or "US").upper()
+        rng = self._seeded(f"{keyword}|{region}")
         n = rng.randint(12, 30)
         currency = MARKET_CURRENCY.get((region or "US").upper(), "USD")
         places = {
@@ -312,9 +394,20 @@ class MockEbayClient:
             # ~30% of titles include words a user might want to exclude
             junk = " (NO BOX / NOT WORKING / FOR PARTS)" if rng.random() < 0.3 else ""
             price = round(rng.uniform(8, 400), 2)
+            # ~25% of the catalog is auction listings (issue #11): a buy-it-now
+            # price plus a current bid that is lower than the buy-it-now price.
+            is_auction = rng.random() < 0.25
+            if is_auction:
+                auction_price = round(price * rng.uniform(0.3, 0.85), 2)
+                bid_count = rng.randint(0, 12)
+                item_end_date = (
+                    datetime.now(timezone.utc) + timedelta(days=rng.randint(1, 7))
+                ).strftime("%Y-%m-%dT%H:%M:%SZ")
+            else:
+                auction_price, bid_count, item_end_date = None, 0, None
             items.append(
                 {
-                    "item_id": f"MOCK-{hashlib.md5(f'{keyword}|{i}'.encode()).hexdigest()[:10]}",
+                    "item_id": self._item_id(keyword, region, i),
                     # Opaque Browse API itemId form (v1|<numeric>|<revision>), as
                     # returned by the real API and needed for detail lookups.
                     "browse_item_id": f"v1|{10**11 + i * 7 + rng.randint(0, 6)}|{i}",
@@ -324,6 +417,13 @@ class MockEbayClient:
                     # (get_description), so description matching is opt-in there.
                     "description": f"{brand} {adj} {keyword.title()} {noun}. Ships in 1-2 days. {junk.strip(' ()') if junk else 'Genuine article.'}",
                     "price": price,
+                    # issue #11: the search response carries BOTH prices - the
+                    # buy-it-now price above and, for auctions, the current bid.
+                    "is_auction": is_auction,
+                    "auction_price": auction_price,
+                    "bid_count": bid_count,
+                    "item_end_date": item_end_date,
+                    "ended": False,
                     "currency": currency,
                     # Local placeholder (served by the app) so images show even
                     # without internet access or valid eBay tokens.
@@ -357,45 +457,59 @@ class MockEbayClient:
         hidden_keywords: List[str],
         dry_run: bool = False,
     ) -> List[Dict[str, Any]]:
-        import time as _time
+        """Mock multi-market search (issue #10): queries each market the watch
+        covers (its own seeded catalog) and tags each item with item_market,
+        exactly like the real client."""
+        from .db import watch_markets
 
-        catalog = self._catalog(watch["keyword"], watch.get("region") or "US")
-        visible = self._appearances(watch["keyword"])
         lo, hi = watch.get("min_price"), watch.get("max_price")
-        items = []
-        for i, it in enumerate(catalog):
-            if i not in visible:
-                continue
-            if _kw_hidden(it["title"], hidden_keywords):
-                continue
-            p = it["price"]
-            if (lo is not None and p is not None and p < lo) or (hi is not None and p is not None and p > hi):
-                continue  # honour the price filter, like the real API would
-            it = dict(it)
-            it["first_seen_at"] = _now_iso()
-            it["last_seen_at"] = _now_iso()
-            items.append(it)
+        items: List[Dict[str, Any]] = []
+        seen: set = set()
+        for market in watch_markets(watch):
+            catalog = self._catalog(watch["keyword"], market)
+            visible = self._appearances(watch["keyword"])
+            for i, it in enumerate(catalog):
+                if i not in visible:
+                    continue
+                if _kw_hidden(it["title"], hidden_keywords):
+                    continue
+                p = it["price"]
+                if (lo is not None and p is not None and p < lo) or (hi is not None and p is not None and p > hi):
+                    continue  # honour the price filter, like the real API would
+                if it["item_id"] in seen:
+                    continue
+                seen.add(it["item_id"])
+                it = dict(it)
+                it["first_seen_at"] = _now_iso()
+                it["last_seen_at"] = _now_iso()
+                it["item_market"] = market
+                items.append(it)
             if dry_run and len(items) >= 15:
                 break
         return items
 
     def get_description(
         self, watch: Dict[str, Any], browse_item_id: Optional[str],
-        dry_run: bool = False,
+        dry_run: bool = False, market: Optional[str] = None,
     ) -> Optional[str]:
         """Mock stand-in for the per-item detail call: returns the description
         generated alongside the catalog item (the search response itself has
-        none, mirroring the real API)."""
+        none, mirroring the real API). `market` (issue #10) restricts the
+        lookup to the market the item was found in; without it, all of the
+        watch's markets are tried."""
         if not browse_item_id:
             return None
         m = re.fullmatch(r"v1\|(\d+)\|(\d+)", browse_item_id)
         if not m:
             return None
+        from .db import watch_markets
+
         keyword = watch["keyword"].strip()
-        catalog = self._catalog(keyword, watch.get("region") or "US")
-        for it in catalog:
-            if it.get("browse_item_id") == browse_item_id:
-                return _visible_text(it.get("description")) or None
+        markets = [market] if market else watch_markets(watch)
+        for mk in markets:
+            for it in self._catalog(keyword, mk):
+                if it.get("browse_item_id") == browse_item_id:
+                    return _visible_text(it.get("description")) or None
         return None
 
 
@@ -423,13 +537,19 @@ def _is_ended(price: Optional[float]) -> bool:
 
     The Browse search response carries no per-item status field (verified
     live - neither the summary nor the item detail returns one), so the price
-    is the reliable signal: the search is constrained to FIXED_PRICE|BEST_OFFER,
-    where a *live* listing always carries a positive price, whereas one that
-    has already been sold is returned with a 0.00 price (the 'sold items still
-    showing' bug, issue #9). A missing price is not treated as ended so a
-    partial response can't nuke a watch's results. The one accepted trade-off
-    is a genuinely free (0.00) buy-it-now listing, which is rare and is
-    flagged as sold - a small price for keeping sold items out of results.
+    is the reliable signal: a *live* listing always carries a positive price,
+    whereas one that has already been sold is returned with a 0.00 price (the
+    'sold items still showing' bug, issue #9). A missing price is not treated
+    as ended so a partial response can't nuke a watch's results. The one
+    accepted trade-off is a genuinely free (0.00) buy-it-now listing, which is
+    rare and is flagged as sold - a small price for keeping sold items out of
+    results.
+
+    Note (issue #11): `price` here is the *buy-it-now* price. For a
+    buy-it-now + auction listing the buy-it-now price stays positive while the
+    auction is live, so these are correctly NOT flagged as ended. A live
+    auction with no bids also keeps a positive buy-it-now price, so it is not
+    falsely hidden.
     """
     return price is not None and float(price) <= 0.0
 
@@ -452,7 +572,7 @@ def _browse_filters(watch: Dict[str, Any], currency: str) -> str:
     Verified against live eBay:
       price:[10..100],priceCurrency:GBP   (priceCurrency is REQUIRED with price)
       conditions:{NEW|USED}
-      buyingOptions:{FIXED_PRICE|BEST_OFFER}
+      buyingOptions:{FIXED_PRICE|BEST_OFFER|AUCTION}
     Filters are comma-separated in one string.
     """
     parts: List[str] = []
@@ -465,8 +585,10 @@ def _browse_filters(watch: Dict[str, Any], currency: str) -> str:
         parts.append(f"price:[{lo}],priceCurrency:{currency}")
     elif hi is not None:
         parts.append(f"price:[..{hi}],priceCurrency:{currency}")
-    # Include Buy-It-Now and Best-Offer listings (default is FIXED_PRICE only)
-    parts.append("buyingOptions:{FIXED_PRICE|BEST_OFFER}")
+    # Include Buy-It-Now, Best-Offer and Auction listings (the Browse default
+    # is FIXED_PRICE only). Auctions are included (issue #11) so their current
+    # bid can be shown alongside the buy-it-now price.
+    parts.append("buyingOptions:{FIXED_PRICE|BEST_OFFER|AUCTION}")
     return ",".join(parts)
 
 
@@ -481,7 +603,12 @@ def _num(v: Any) -> Optional[str]:
 
 
 def _normalize_item(raw: Dict[str, Any], watch_id: str) -> Optional[Dict[str, Any]]:
-    """Browse API itemSummary -> app item shape."""
+    """Browse API itemSummary -> app item shape.
+
+    Carries both prices when the listing is an auction (issue #11): `price`
+    is the buy-it-now price and `auction_price` is the current bid from
+    `currentBidPrice` (both verified present in the live search response).
+    """
     iid = raw.get("legacyItemId") or raw.get("itemId")
     if not iid:
         return None
@@ -490,6 +617,20 @@ def _normalize_item(raw: Dict[str, Any], watch_id: str) -> Optional[Dict[str, An
         price_val = float(price.get("value") or 0)
     except (TypeError, ValueError):
         price_val = 0.0
+
+    buying = raw.get("buyingOptions") or []
+    is_auction = "AUCTION" in buying
+    # Current auction bid (issue #11): only present on auction listings.
+    bid = raw.get("currentBidPrice") or {}
+    try:
+        auction_price: Optional[float] = float(bid.get("value")) if is_auction and bid.get("value") not in (None, "") else None
+    except (TypeError, ValueError):
+        auction_price = None
+    try:
+        bid_count = int(raw.get("bidCount") or 0) if is_auction else 0
+    except (TypeError, ValueError):
+        bid_count = 0
+    item_end_date = raw.get("itemEndDate") or None
 
     # Prefer the larger image when available
     img = (raw.get("image") or {}).get("imageUrl", "")
@@ -517,14 +658,20 @@ def _normalize_item(raw: Dict[str, Any], watch_id: str) -> Optional[Dict[str, An
     except (TypeError, ValueError):
         rating = None
 
-    buying = raw.get("buyingOptions") or []
     return {
         "item_id": str(iid),
         # The Browse API detail endpoint (/item/{itemId}) only accepts this
         # opaque itemId form, not the legacy numeric id.
         "browse_item_id": raw.get("itemId") or None,
         "title": raw.get("title", ""),
+        # Buy-it-now price (issue #11: kept separate from the auction bid so
+        # both can be displayed and sorted independently).
         "price": price_val,
+        # issue #11: current auction bid (None for non-auction listings).
+        "is_auction": is_auction,
+        "auction_price": auction_price,
+        "bid_count": bid_count,
+        "item_end_date": item_end_date,
         "currency": price.get("currency", ""),
         "image_url": img,
         "item_url": raw.get("itemWebUrl", ""),
@@ -536,8 +683,10 @@ def _normalize_item(raw: Dict[str, Any], watch_id: str) -> Optional[Dict[str, An
         "seller_rating": rating,
         "best_offer": "BEST_OFFER" in buying,
         # Sold/ended flag (issue #9): the Browse response has no per-item
-        # status, so a 0.00 price marks a listing that has already sold/ended.
-        # db.upsert_item keeps these out of the user's results.
+        # status, so a 0.00 buy-it-now price marks a listing that has already
+        # sold/ended. db.upsert_item keeps these out of the user's results.
+        # (A live auction keeps a positive buy-it-now price, so it is not
+        # flagged - see _is_ended.)
         "ended": _is_ended(price_val),
         "listings_count": 1,
         "watch_id": watch_id,

@@ -70,9 +70,36 @@ class ScheduleModel(BaseModel):
         return v
 
 
+def _normalize_markets(value: Optional[List[str]], region: Optional[str] = None) -> Optional[List[str]]:
+    """Uppercase + de-dupe a watch's market list (issue #10).
+
+    When a list is given it must contain at least one market; otherwise the
+    watch's `region` is used as a one-element list. Returns None when neither
+    is available (e.g. a PATCH that sets neither), so the caller can skip it.
+    """
+    if value is None:
+        return None
+    seen: set = set()
+    out: List[str] = []
+    for m in value:
+        m = str(m).strip().upper()
+        if m and m not in seen:
+            seen.add(m)
+            out.append(m)
+    if not out and region:
+        out = [str(region).strip().upper()]
+    if not out:
+        raise ValueError("at least one market is required")
+    return out
+
+
 class WatchIn(BaseModel):
     keyword: str = Field(min_length=1, max_length=120)
     region: str = "US"
+    # Multi-market (issue #10): the markets this watch searches. When omitted
+    # it falls back to [region]; when given, region is kept for legacy display
+    # but the search uses every market in the list.
+    markets: Optional[List[str]] = None
     category_id: Optional[str] = None
     min_price: Optional[float] = Field(default=None, ge=0)
     max_price: Optional[float] = Field(default=None, ge=0)
@@ -96,10 +123,17 @@ class WatchIn(BaseModel):
             raise ValueError("keyword required")
         return v
 
+    @field_validator("markets")
+    @classmethod
+    def _check_markets(cls, v: Optional[List[str]], info) -> Optional[List[str]]:
+        region = info.data.get("region")
+        return _normalize_markets(v, region)
+
 
 class WatchPatch(BaseModel):
     keyword: Optional[str] = Field(default=None, min_length=1, max_length=120)
     region: Optional[str] = None
+    markets: Optional[List[str]] = None
     category_id: Optional[str] = None
     min_price: Optional[float] = Field(default=None, ge=0)
     max_price: Optional[float] = Field(default=None, ge=0)
@@ -108,6 +142,14 @@ class WatchPatch(BaseModel):
     schedule: Optional[ScheduleModel] = None
     duration: Optional[str] = None
     status: Optional[str] = None
+
+    @field_validator("markets")
+    @classmethod
+    def _check_markets(cls, v: Optional[List[str]], info) -> Optional[List[str]]:
+        region = info.data.get("region")
+        if v is None:
+            return None
+        return _normalize_markets(v, region)
 
 
 class ItemAction(BaseModel):
@@ -121,6 +163,29 @@ def _get_watch_or_404(wid: str) -> Dict[str, Any]:
     if w is None:
         raise HTTPException(404, "watch not found")
     return w
+
+
+def _watch_conflict(
+    db, keyword: str, markets: List[str], exclude_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Find an existing watch (other than `exclude_id`) that would duplicate
+    this one: same keyword AND at least one shared market (issue #10).
+
+    The same keyword is allowed on *different* markets, so a conflict only
+    exists when the market sets overlap. `markets` is the effective (already
+    upper-cased) market list for the watch being created/updated.
+    """
+    kw = (keyword or "").strip().lower()
+    wanted = {m.strip().upper() for m in (markets or []) if m}
+    for w in db.list_watches():
+        if exclude_id and w["id"] == exclude_id:
+            continue
+        if (w.get("keyword") or "").strip().lower() != kw:
+            continue
+        other = {m.strip().upper() for m in (w.get("markets") or [(w.get("region") or "US").upper()]) if m}
+        if wanted & other:
+            return w
+    return None
 
 
 def _run_in_thread(wid: str, dry_run: bool = False) -> None:
@@ -262,12 +327,22 @@ def list_watches() -> List[Dict[str, Any]]:
 @app.post("/api/watches", status_code=201)
 def create_watch(body: WatchIn) -> Dict[str, Any]:
     db = dbmod.get_db()
-    kw = body.keyword.strip().lower()
-    for w in db.list_watches():
-        if w["keyword"].strip().lower() == kw:
-            raise HTTPException(409, f"a watch for '{body.keyword}' already exists")
+    # Market list (issue #10): use the supplied markets, else fall back to the
+    # single region. The same keyword is fine on disjoint markets, so the
+    # duplicate check only conflicts when a market overlaps.
+    markets = body.markets or [body.region.upper()]
+    conflict = _watch_conflict(db, body.keyword, markets)
+    if conflict:
+        shared = sorted(set(m.strip().upper() for m in markets) &
+                        {m.strip().upper() for m in conflict.get("markets") or []})
+        raise HTTPException(
+            409,
+            f"a watch for '{body.keyword}' already searches {', '.join(shared)}. "
+            "Pick a different market or edit the existing watch to add these markets.",
+        )
     now = db.now_iso()
     data = body.model_dump()
+    data["markets"] = markets
     data["id"] = uuid.uuid4().hex[:12]
     data["duration_ends"] = scheduler.parse_duration_ends(body.duration, now)
     w = db.create_watch(data)
@@ -288,6 +363,22 @@ def update_watch(wid: str, body: WatchPatch) -> Dict[str, Any]:
     fields = body.model_dump(exclude_none=True)
     if not fields:
         return w
+
+    # Market-aware duplicate check (issue #10): recompute the effective
+    # keyword + market set after applying the patch and reject it if it
+    # overlaps a *different* watch. A watch may keep its own markets.
+    new_kw = fields.get("keyword", w["keyword"])
+    new_markets = fields.get("markets") if "markets" in fields else (w.get("markets") or [w["region"]])
+    new_markets = [m.strip().upper() for m in new_markets]
+    conflict = _watch_conflict(db, new_kw, new_markets, exclude_id=wid)
+    if conflict:
+        shared = sorted(set(new_markets) &
+                        {m.strip().upper() for m in conflict.get("markets") or []})
+        raise HTTPException(
+            409,
+            f"'{conflict['keyword']}' already searches {', '.join(shared)}. "
+            "Remove the shared market(s) or use a different keyword.",
+        )
 
     if "duration" in fields and fields.get("duration") != w["duration"]:
         fields["duration_ends"] = scheduler.parse_duration_ends(
@@ -336,7 +427,7 @@ def list_items(
     watch_id: Optional[str] = None,
     status: str = "active",
     q: Optional[str] = None,
-    sort: str = "newest_first",  # newest_first | oldest_first | price_asc | price_desc
+    sort: str = "newest_first",  # newest_first | oldest_first | price_asc | price_desc | auction_asc | auction_desc
 ) -> List[Dict[str, Any]]:
     db = dbmod.get_db()
     if watch_id:
@@ -406,6 +497,10 @@ CSV_COLUMNS = [
     ("currency", "currency"),
     ("price_inc_shipping", None),
     ("shipping", None),
+    ("auction_bid", "auction_price"),          # issue #11: current auction bid
+    ("bid_count", "bid_count"),
+    ("auction_ends_utc", "item_end_date"),
+    ("market", "item_market"),                  # issue #10: market this listing came from
     ("condition", "condition"),
     ("best_offer", "best_offer"),
     ("seller", "seller_name"),

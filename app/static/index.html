@@ -46,6 +46,8 @@
   .card .body{padding:10px 12px;display:flex;flex-direction:column;gap:6px;flex:1}
   .card .title{font-size:13px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
   .card .price{font-size:17px;font-weight:600}
+  .card .price-sub{font-size:13px;color:var(--muted);margin-top:1px}
+  .card .price-sub .bid{color:var(--accent);font-weight:600}
   .card .meta{color:var(--muted);font-size:11.5px;display:flex;flex-direction:column;gap:2px}
   .card .actions{display:flex;gap:6px;margin-top:auto;padding-top:8px}
   .chip{font-size:10.5px;padding:1px 7px;border-radius:99px;border:1px solid var(--border);color:var(--muted)}
@@ -54,6 +56,14 @@
   .chip.expired{color:var(--red);border-color:var(--red)}
   .chip.excluded{color:var(--red);border-color:var(--red);background:rgba(255,77,79,.08)}
   .chip.free{color:var(--green);border-color:var(--green)}
+  .chip.auction{color:var(--accent);border-color:var(--accent)}
+  .chip.market{letter-spacing:.03em}
+  /* multi-market chip picker in the watch modal (issue #10) */
+  .mkts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .mkt{font-size:12px;padding:2px 4px 2px 9px;border-radius:99px;border:1px solid var(--border);background:var(--surface2)}
+  .mkt b{cursor:pointer;margin-left:6px;color:var(--muted);font-size:13px;line-height:1}
+  .mkt b:hover{color:var(--red)}
+  .mkts .pick{display:flex;gap:6px;align-items:center}
   .empty{color:var(--muted);padding:40px;text-align:center;grid-column:1/-1}
   table{width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
   th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--border);font-size:13px}
@@ -119,12 +129,14 @@
         <option value="excluded">Excluded</option>
       </select>
       <input type="text" id="f-q" placeholder="Filter title…" style="width:180px">
-      <!-- sort options kept in sync with state.sort (issue #6) -->
+      <!-- sort options kept in sync with state.sort (issue #6 + #11) -->
       <select id="f-sort" title="Sort results">
         <option value="newest_first">Newest first</option>
         <option value="oldest_first">Oldest first</option>
-        <option value="price_asc">Price: low → high</option>
-        <option value="price_desc">Price: high → low</option>
+        <option value="price_asc">Price (buy-it-now): low → high</option>
+        <option value="price_desc">Price (buy-it-now): high → low</option>
+        <option value="auction_asc">Auction bid: low → high</option>
+        <option value="auction_desc">Auction bid: high → low</option>
       </select>
       <button class="btn small" id="f-refresh">&#8635; Refresh</button>
       <span class="spacer"></span>
@@ -210,11 +222,26 @@
     <input type="hidden" id="w-id">
     <div class="frow">
       <label style="flex:2"><span>Keyword *</span><input type="text" id="w-keyword" placeholder="e.g. ps5 controller"></label>
-      <label><span>Market</span>
-        <select id="w-region">
-          <option>US</option><option>GB</option><option>DE</option><option>FR</option>
-          <option>ES</option><option>IT</option><option>AU</option><option>CA</option>
-        </select>
+    </div>
+    <!-- multi-market picker (issue #10): a watch can search several eBay
+         storefronts at once; the primary market is the first chip (kept as the
+         watch's region for legacy display). -->
+    <div class="frow">
+      <label style="flex:1">
+        <span>Markets <span class="muted" style="font-weight:400">— one or more; the primary sets the price label</span></span>
+        <div class="pick" style="margin-top:6px">
+          <select id="w-region" title="Primary market (first market searched + price label)">
+            <option>US</option><option>GB</option><option>DE</option><option>FR</option>
+            <option>ES</option><option>IT</option><option>AU</option><option>CA</option>
+          </select>
+          <select id="w-mkt-add-sel" title="Extra market to add">
+            <option>US</option><option>GB</option><option>DE</option><option>FR</option>
+            <option>ES</option><option>IT</option><option>AU</option><option>CA</option>
+          </select>
+          <button class="btn small" id="w-mkt-add">+ Add</button>
+        </div>
+        <div class="mkts" id="w-mkts"></div>
+        <span class="muted" style="font-size:11px">Remove a market with its ×; the primary market can't be removed.</span>
       </label>
     </div>
     <div class="frow">
@@ -298,7 +325,7 @@ const api = {
   put: (u, b) => api.req('PUT', u, b),
   del: u => api.req('DELETE', u),
 };
-let state = {tab:'items', watchFilter:'all', status:'new', q:'', sort:'newest_first', selected:new Set(), draftKws:[]};
+let state = {tab:'items', watchFilter:'all', status:'new', q:'', sort:'newest_first', selected:new Set(), draftKws:[], draftMarkets:[]};
 let visibleIds = [];  // item_ids of the current result list (target of 'Select all')
 function emptyMsg(){
   const m = {active:'No items yet. Create a watch and it will search automatically,<br>or press <b>Refresh</b>.',
@@ -371,11 +398,14 @@ async function loadItems(){
           ${showBulk ? `<input type="checkbox" data-sel="${esc(it.item_id)}" ${state.selected.has(it.item_id)?'checked':''}>` : ''}
           <span class="chip ${it.status}">${it.status}${it.hidden_reason==='keyword'?' (filter)':''}${it.hidden_reason==='ended'?' · sold':''}</span>
           ${free}
+          ${it.is_auction || it.auction_price != null ? '<span class="chip auction">auction</span>' : ''}
+          ${it.item_market ? `<span class="chip market">${esc(it.item_market)}</span>` : ''}
           ${it.best_offer?'<span class="chip">best offer</span>':''}
           <span class="spacer" style="flex:1"></span>
         </div>
         <div class="title">${esc(it.title)}</div>
-        <div class="price">${fmtPrice(it)}</div>
+        <div class="price">${fmtPrice(it)}${it.is_auction ? ' <span class="muted" style="font-size:11px;font-weight:400">buy now</span>' : ''}</div>
+        ${fmtAuction(it)}
         <div class="meta">
           <span>${esc(it.condition||'')} · ${esc(it.location||'')}</span>
           <span>${esc(it.seller_name||'')} ${it.seller_rating?`(${it.seller_rating}%)`:''} · seen ${ago(it.first_seen_at)}</span>
@@ -484,11 +514,13 @@ async function loadWatches(){
   for (const w of watches) {
     const counts = await api.get('/api/items?watch_id='+w.id+'&status=new').catch(()=>[]);
     const row = document.createElement('tr');
+    // Markets (issue #10): show the full list; legacy watches show their region.
+    const mkts = (w.markets && w.markets.length ? w.markets : [w.region]).filter(Boolean);
     row.innerHTML = `<td class="watch-row" style="width:34%">
         <span class="pill ${w.status}">${w.status}</span>
         <span class="kw">${esc(w.keyword)}</span>
       </td>
-      <td class="sched">${schedText(w)} · ${durText(w)}${w.region ? ' · '+esc(w.region):''}${w.hidden_keywords?.length ? ' · '+w.hidden_keywords.length+' filter kw' : ''}${w.match_description ? ' · desc match' : ''}</td>
+      <td class="sched">${schedText(w)} · ${durText(w)} · ${mkts.map(m=>`<span class="chip market">${esc(m)}</span>`).join(' ')}${w.hidden_keywords?.length ? ' · '+w.hidden_keywords.length+' filter kw' : ''}${w.match_description ? ' · desc match' : ''}</td>
       <td class="muted">${counts.length} new</td>
       <td class="muted">last: ${ago(w.last_run_at)}${w.last_error ? ' <span style="color:var(--red)">'+esc(w.last_error.slice(0,60))+'</span>' : ''}</td>
       <td style="white-space:nowrap">
@@ -518,11 +550,17 @@ async function loadWatches(){
   t.appendChild(tb); el.innerHTML=''; el.appendChild(t);
 }
 /* ---- watch modal ---- */
+const MKT_OPTIONS = ['US','GB','DE','FR','ES','IT','AU','CA'];
 function openWatchModal(w){
   $('#w-modal-title').textContent = w ? 'Edit watch' : 'New watch';
   $('#w-id').value = w ? w.id : '';
   $('#w-keyword').value = w ? w.keyword : '';
-  $('#w-region').value = (w && w.region) || (getCur() === 'USD' ? 'US' : 'GB');
+  // Primary market (region) + the full market list (issue #10). A legacy
+  // watch with no markets falls back to [region].
+  const primary = (w && (w.markets?.[0] || w.region)) || (getCur() === 'USD' ? 'US' : 'GB');
+  $('#w-region').value = primary;
+  state.draftMarkets = [...(w?.markets?.length ? w.markets : [primary])];
+  renderWatchMarkets();
   updatePriceLabels();
   $('#w-min').value = w?.min_price ?? '';
   $('#w-max').value = w?.max_price ?? '';
@@ -544,7 +582,36 @@ function updatePriceLabels(){
   $('#lbl-min').textContent = 'Min price' + (s ? ` (${s})` : '');
   $('#lbl-max').textContent = 'Max price' + (s ? ` (${s})` : '');
 }
-$('#w-region').addEventListener('change', updatePriceLabels);
+$('#w-region').addEventListener('change', () => {
+  // Primary market is always first in the list (issue #10).
+  const p = $('#w-region').value;
+  state.draftMarkets = [p, ...state.draftMarkets.filter(m => m !== p)];
+  renderWatchMarkets(); updatePriceLabels();
+});
+function renderWatchMarkets(){
+  const el = $('#w-mkts');
+  el.innerHTML = state.draftMarkets.map((m,i)=>
+    `<span class="mkt">${esc(m)}${i===0 ? '<span class="muted" style="margin-left:5px;font-size:10px">primary</span>' : `<b data-m="${esc(m)}" title="Remove ${esc(m)}">×</b>`}</span>`
+  ).join('');
+  el.querySelectorAll('b[data-m]').forEach(b => b.onclick = () => {
+    state.draftMarkets = state.draftMarkets.filter(m => m !== b.dataset.m);
+    renderWatchMarkets();
+  });
+}
+$('#w-mkt-add').onclick = () => {
+  const m = $('#w-mkt-add-sel').value;
+  if (m && !state.draftMarkets.includes(m)) { state.draftMarkets.push(m); renderWatchMarkets(); }
+};
+function fmtAuction(it){
+  // issue #11: current auction bid + bid count (only when the item is an
+  // auction). A live auction with no bids yet shows "no bids".
+  if (!it.is_auction && it.auction_price == null) return '';
+  const cur = SYM[it.currency] || (it.currency||'') + ' ';
+  const bid = it.auction_price != null ? `<span class="bid">${cur}${Number(it.auction_price).toFixed(2)}</span>` : 'no bids yet';
+  const bids = it.bid_count ? ` · ${it.bid_count} bid${it.bid_count===1?'':'s'}` : '';
+  const ends = it.item_end_date ? ` · ends ${fmtDate(it.item_end_date)}` : '';
+  return `<div class="price-sub">auction: ${bid}${bids}${ends}</div>`;
+}
 function renderDraftKws(){
   $('#w-kws').innerHTML = state.draftKws.map((k,i)=>`<span class="kw">${esc(k)}<b data-i="${i}">×</b></span>`).join('');
   $('#w-kws').querySelectorAll('b').forEach(b => b.onclick = () => { state.draftKws.splice(+b.dataset.i,1); renderDraftKws(); });
@@ -571,6 +638,7 @@ $('#w-save').onclick = async () => {
   const body = {
     keyword: $('#w-keyword').value.trim(),
     region: $('#w-region').value,
+    markets: state.draftMarkets.length ? state.draftMarkets : [$('#w-region').value],
     min_price: $('#w-min').value ? +$('#w-min').value : null,
     max_price: $('#w-max').value ? +$('#w-max').value : null,
     hidden_keywords: state.draftKws,
