@@ -11,6 +11,14 @@ Marketplace is set via the X-EBAY-C-MARKETPLACE-ID header, e.g. EBAY_GB
 
 Both clients expose: search_watch(watch, hidden_keywords) -> normalized items,
 and is_ready()/auth_info() for the UI.
+
+Sold/ended detection (issue #9): the Browse `item_summary/search` response has
+NO per-item status field (verified live - neither the summary nor the item
+detail endpoint returns one). Since search is constrained to
+FIXED_PRICE|BEST_OFFER, a *live* listing always carries a real price, so a
+listing whose price has dropped to 0.00 is an ended/sold one (the classic
+"0.00" symptom). Such items are flagged in the normalized item and kept out
+of the user's results by db.upsert_item (status 'hidden', reason 'ended').
 """
 from __future__ import annotations
 
@@ -410,6 +418,22 @@ def _visible_text(text: Optional[str]) -> str:
     return _html_mod.unescape(re.sub(r"<[^>]+>", " ", text))
 
 
+def _is_ended(price: Optional[float]) -> bool:
+    """True when a listing has ended/sold and its price has dropped to 0.00.
+
+    The Browse search response carries no per-item status field (verified
+    live - neither the summary nor the item detail returns one), so the price
+    is the reliable signal: the search is constrained to FIXED_PRICE|BEST_OFFER,
+    where a *live* listing always carries a positive price, whereas one that
+    has already been sold is returned with a 0.00 price (the 'sold items still
+    showing' bug, issue #9). A missing price is not treated as ended so a
+    partial response can't nuke a watch's results. The one accepted trade-off
+    is a genuinely free (0.00) buy-it-now listing, which is rare and is
+    flagged as sold - a small price for keeping sold items out of results.
+    """
+    return price is not None and float(price) <= 0.0
+
+
 def _in_price_range(price: Optional[float], watch: Dict[str, Any]) -> bool:
     """Client-side price check (safety net on top of the API filter)."""
     if price is None:
@@ -511,6 +535,10 @@ def _normalize_item(raw: Dict[str, Any], watch_id: str) -> Optional[Dict[str, An
         "seller_name": seller.get("username", ""),
         "seller_rating": rating,
         "best_offer": "BEST_OFFER" in buying,
+        # Sold/ended flag (issue #9): the Browse response has no per-item
+        # status, so a 0.00 price marks a listing that has already sold/ended.
+        # db.upsert_item keeps these out of the user's results.
+        "ended": _is_ended(price_val),
         "listings_count": 1,
         "watch_id": watch_id,
         "first_seen_at": _now_iso(),
