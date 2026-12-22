@@ -123,7 +123,10 @@ def run_watch(watch_id: str, manual: bool = False, dry_run: bool = False) -> Dic
             for it in items:
                 if checked >= cap:
                     break
-                desc = client.get_description(w, it.get("browse_item_id"))
+                # Pass the market the item was found in (issue #10) so the
+                # per-item detail call hits the correct marketplace header;
+                # single-market watches fall back to the watch's region.
+                desc = client.get_description(w, it.get("browse_item_id"), market=it.get("item_market"))
                 desc_flags[it["item_id"]] = bool(desc and _desc_hidden(desc, hidden_kws))
                 checked += 1
                 if config.DESC_CHECK_DELAY > 0:
