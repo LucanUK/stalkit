@@ -494,6 +494,15 @@ async function loadWatchSelect(){
   sel.value = watches.some(w=>w.id===cur) ? cur : 'all';
   sel.onchange = e => { state.watchFilter = e.target.value; loadItems(); };
 }
+/* issue #16: a stale backend or a legacy row can return `markets` as the raw
+   JSON string "[]" (or not at all). Coerce it to a list of codes so a bad
+   value can never blank the whole Watches tab. */
+function normMarkets(w){
+  let m = w.markets;
+  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { m = null; } }
+  if (!Array.isArray(m) || !m.length) m = [w.region];
+  return m.filter(Boolean);
+}
 function schedText(w){
   const s = w.schedule||{};
   if (s.frequency==='hourly') return 'every hour';
@@ -515,7 +524,7 @@ async function loadWatches(){
     const counts = await api.get('/api/items?watch_id='+w.id+'&status=new').catch(()=>[]);
     const row = document.createElement('tr');
     // Markets (issue #10): show the full list; legacy watches show their region.
-    const mkts = (w.markets && w.markets.length ? w.markets : [w.region]).filter(Boolean);
+    const mkts = normMarkets(w);
     row.innerHTML = `<td class="watch-row" style="width:34%">
         <span class="pill ${w.status}">${w.status}</span>
         <span class="kw">${esc(w.keyword)}</span>
@@ -557,9 +566,9 @@ function openWatchModal(w){
   $('#w-keyword').value = w ? w.keyword : '';
   // Primary market (region) + the full market list (issue #10). A legacy
   // watch with no markets falls back to [region].
-  const primary = (w && (w.markets?.[0] || w.region)) || (getCur() === 'USD' ? 'US' : 'GB');
+  const primary = (w && normMarkets(w)[0]) || (getCur() === 'USD' ? 'US' : 'GB');
   $('#w-region').value = primary;
-  state.draftMarkets = [...(w?.markets?.length ? w.markets : [primary])];
+  state.draftMarkets = w ? [...normMarkets(w)] : [primary];
   renderWatchMarkets();
   updatePriceLabels();
   $('#w-min').value = w?.min_price ?? '';
