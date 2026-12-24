@@ -89,6 +89,78 @@ class NormalizeAuctionTest(unittest.TestCase):
         self.assertIn("AUCTION", f)
         self.assertIn("FIXED_PRICE", f)
 
+
+class PureAuctionEndedTest(unittest.TestCase):
+    """Pure auctions (no buy-it-now price) - the shape that exposed the
+    live-auction-hidden bug.
+
+    A *pure* auction carries no buy-it-now price at all (verified live: `price`
+    is absent, only `currentBidPrice` is set), so the 0.00-price "sold" signal
+    cannot apply to it whether it is live or sold. Before the fix, every live
+    pure auction was coerced to price 0.00 and hidden as "sold". The reliable
+    signal for a pure auction is `itemEndDate` having passed.
+    """
+
+    def _pure(self, end_date, **over):
+        # Matches the live Browse summary shape for a pure auction exactly.
+        base = {
+            "itemId": "v1|111|0",
+            "legacyItemId": "111",
+            "title": "Pure auction",
+            "buyingOptions": ["AUCTION"],
+            "currentBidPrice": {"value": "50.00", "currency": "GBP"},
+            "bidCount": 2,
+            "itemEndDate": end_date,
+            "itemWebUrl": "https://www.ebay.co.uk/itm/111",
+        }
+        base.update(over)
+        return base
+
+    def test_live_pure_auction_is_not_ended(self):
+        # The regression: a live pure auction (no buy-it-now price, future end
+        # date) must NOT be flagged as sold/ended.
+        n = ebay_client._normalize_item(
+            self._pure("2030-01-01T00:00:00.000Z"), "w")
+        self.assertTrue(n["is_auction"])
+        self.assertIsNone(n["price"], "a pure auction has no buy-it-now price")
+        self.assertEqual(n["auction_price"], 50.0)
+        self.assertFalse(n["ended"], "a LIVE pure auction must not be hidden as sold")
+
+    def test_sold_pure_auction_is_ended(self):
+        # A pure auction whose end date has passed is over -> ended.
+        n = ebay_client._normalize_item(
+            self._pure("2020-01-01T00:00:00.000Z", title="Sold pure auction"), "w")
+        self.assertTrue(n["is_auction"])
+        self.assertTrue(n["ended"], "a pure auction past its end date is ended")
+
+    def test_pure_auction_with_unknown_end_date_is_not_ended(self):
+        # No usable end date -> do not hide a possibly-live auction.
+        n = ebay_client._normalize_item(self._pure(None), "w")
+        self.assertFalse(n["ended"])
+
+    def test_hybrid_auction_judged_by_buyitnow_price_not_end_date(self):
+        # Buy-it-now + auction: while the buy-it-now price is positive the
+        # listing is still available even if the auction portion ended, so it
+        # is NOT ended (the auction end date must not drive the verdict).
+        n = ebay_client._normalize_item(
+            self._pure("2020-01-01T00:00:00.000Z",
+                       price={"value": "25.00", "currency": "GBP"},
+                       buyingOptions=["FIXED_PRICE", "AUCTION"]), "w")
+        self.assertTrue(n["is_auction"])
+        self.assertEqual(n["price"], 25.0)
+        self.assertFalse(n["ended"])
+
+    def test_hybrid_auction_sold_when_buyitnow_price_zero(self):
+        # Buy-it-now + auction where the fixed price has sold (0.00) -> ended,
+        # even though an end date is present and in the future.
+        n = ebay_client._normalize_item(
+            self._pure("2030-01-01T00:00:00.000Z",
+                       price={"value": "0.00", "currency": "GBP"},
+                       buyingOptions=["FIXED_PRICE", "AUCTION"]), "w")
+        self.assertTrue(n["ended"])
+
+
+class MockAuctionsTest(unittest.TestCase):
     def test_mock_client_yields_auction_items(self):
         c = ebay_client.MockEbayClient()
         watch = {"id": "auc-mock", "keyword": "vintage camera", "region": "GB",
@@ -98,8 +170,27 @@ class NormalizeAuctionTest(unittest.TestCase):
         self.assertTrue(auctions, "expected at least one auction item in the mock")
         for it in auctions:
             self.assertIsNotNone(it["auction_price"])
-            self.assertLessEqual(it["auction_price"], it["price"])
             self.assertTrue(it.get("item_end_date"))
+            # A hybrid auction (buy-it-now + auction) has a positive buy-it-now
+            # price the bid is under; a pure auction has no buy-it-now price.
+            if it["price"] is not None:
+                self.assertLessEqual(it["auction_price"], it["price"])
+
+    def test_mock_client_yields_pure_auctions(self):
+        # The mock must mirror the real Browse API: some auctions are *pure*
+        # (no buy-it-now price, only a current bid). This is the exact shape
+        # that exposed the live-auction-hidden bug, so it must exist for the
+        # regression test below to be meaningful.
+        c = ebay_client.MockEbayClient()
+        watch = {"id": "auc-mock-pure", "keyword": "vintage camera", "region": "GB",
+                 "markets": ["GB"], "min_price": None, "max_price": None}
+        items = c.search_watch(watch, [])
+        pure = [it for it in items if it.get("is_auction") and it["price"] is None]
+        self.assertTrue(pure, "expected at least one pure auction (no buy-it-now price) in the mock")
+        for it in pure:
+            self.assertIsNotNone(it["auction_price"])
+            # A live pure auction must NOT be flagged as ended (the bug).
+            self.assertFalse(it["ended"], "a live pure auction must not be treated as sold")
 
 
 def _mk_auction_item(db, watch_id, title, price, auction_price, bid_count, first_seen, end_date=None):

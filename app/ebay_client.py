@@ -29,11 +29,17 @@ countries at once.
 
 Sold/ended detection (issue #9): the Browse `item_summary/search` response has
 NO per-item status field (verified live - neither the summary nor the item
-detail endpoint returns one). A *live* listing always carries a real price, so
-a listing whose price (or, for an auction, its current bid) has dropped to
-0.00 is an ended/sold one (the classic "0.00" symptom). Such items are flagged
-in the normalized item and kept out of the user's results by db.upsert_item
-(status 'hidden', reason 'ended').
+detail endpoint returns one). A *live* fixed-price listing always carries a
+positive buy-it-now price, so a fixed-price listing whose price has dropped to
+0.00 is an ended/sold one (the classic "0.00" symptom). Auctions are handled
+differently (issue #11): a *pure* auction carries no buy-it-now price at all
+(verified live: `price` is absent, only `currentBidPrice` is set), so the
+0.00-price signal cannot apply to it - whether it is live or sold. For a pure
+auction the reliable signal is `itemEndDate`: it is ended/sold once that date
+has passed. A buy-it-now + auction listing keeps a positive buy-it-now price
+while the fixed price is still available, so it is judged by that price. Ended
+items are flagged in the normalized item and kept out of the user's results by
+db.upsert_item (status 'hidden', reason 'ended').
 """
 from __future__ import annotations
 
@@ -394,15 +400,25 @@ class MockEbayClient:
             # ~30% of titles include words a user might want to exclude
             junk = " (NO BOX / NOT WORKING / FOR PARTS)" if rng.random() < 0.3 else ""
             price = round(rng.uniform(8, 400), 2)
-            # ~25% of the catalog is auction listings (issue #11): a buy-it-now
-            # price plus a current bid that is lower than the buy-it-now price.
+            # ~25% of the catalog is auction listings (issue #11). As with the
+            # real Browse API, some are *pure* auctions with no buy-it-now
+            # price at all (verified live: `price` absent, only
+            # `currentBidPrice` set); the rest are buy-it-now + auction with a
+            # positive buy-it-now price and a lower current bid.
             is_auction = rng.random() < 0.25
             if is_auction:
-                auction_price = round(price * rng.uniform(0.3, 0.85), 2)
+                pure_auction = rng.random() < 0.5
+                bid = round(price * rng.uniform(0.3, 0.85), 2)
                 bid_count = rng.randint(0, 12)
                 item_end_date = (
                     datetime.now(timezone.utc) + timedelta(days=rng.randint(1, 7))
                 ).strftime("%Y-%m-%dT%H:%M:%SZ")
+                # A pure auction carries no buy-it-now price (None), mirroring
+                # the live API so the ended-detection path (issue #9/#11) is
+                # exercised rather than always seeing a positive price.
+                auction_price = bid
+                if pure_auction:
+                    price = None
             else:
                 auction_price, bid_count, item_end_date = None, 0, None
             items.append(
@@ -473,7 +489,9 @@ class MockEbayClient:
                     continue
                 if _kw_hidden(it["title"], hidden_keywords):
                     continue
-                p = it["price"]
+                # A pure auction has no buy-it-now price (None); judge its
+                # price filter by the current bid instead (issue #11).
+                p = it["price"] if it["price"] is not None else it.get("auction_price")
                 if (lo is not None and p is not None and p < lo) or (hi is not None and p is not None and p > hi):
                     continue  # honour the price filter, like the real API would
                 if it["item_id"] in seen:
@@ -533,25 +551,66 @@ def _visible_text(text: Optional[str]) -> str:
 
 
 def _is_ended(price: Optional[float]) -> bool:
-    """True when a listing has ended/sold and its price has dropped to 0.00.
+    """True when a *fixed-price* listing has sold and its price hit 0.00.
 
     The Browse search response carries no per-item status field (verified
-    live - neither the summary nor the item detail returns one), so the price
-    is the reliable signal: a *live* listing always carries a positive price,
-    whereas one that has already been sold is returned with a 0.00 price (the
-    'sold items still showing' bug, issue #9). A missing price is not treated
-    as ended so a partial response can't nuke a watch's results. The one
-    accepted trade-off is a genuinely free (0.00) buy-it-now listing, which is
-    rare and is flagged as sold - a small price for keeping sold items out of
-    results.
+    live - neither the summary nor the item detail returns one), so for
+    fixed-price listings the price is the reliable signal: a *live* listing
+    always carries a positive price, whereas one that has already been sold is
+    returned with a 0.00 price (the 'sold items still showing' bug, issue #9).
+    A missing price is not treated as ended so a partial response can't nuke a
+    watch's results. The one accepted trade-off is a genuinely free (0.00)
+    buy-it-now listing, which is rare and is flagged as sold - a small price
+    for keeping sold items out of results.
 
-    Note (issue #11): `price` here is the *buy-it-now* price. For a
-    buy-it-now + auction listing the buy-it-now price stays positive while the
-    auction is live, so these are correctly NOT flagged as ended. A live
-    auction with no bids also keeps a positive buy-it-now price, so it is not
-    falsely hidden.
+    Note (issue #11): do NOT use this for auctions. A pure auction has no
+    buy-it-now price at all (verified live: `price` is absent, only
+    `currentBidPrice` is set), so a missing price would be misread as 'sold'
+    and every live pure auction hidden. Use `_ended_from_summary` instead,
+    which routes auctions to `_is_auction_ended` (itemEndDate-based).
     """
     return price is not None and float(price) <= 0.0
+
+
+def _parse_end_date(value: Any) -> Optional[datetime]:
+    """Parse an eBay ISO-8601 date (e.g. '2026-12-29T19:00:00.000Z') into an
+    aware UTC datetime, or None when missing/unparseable."""
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _is_auction_ended(item_end_date: Any) -> bool:
+    """Ended/sold signal for a *pure* auction (no buy-it-now price).
+
+    A pure auction carries no buy-it-now price at all - verified live: the
+    Browse summary has `price` absent and only `currentBidPrice` - so the
+    0.00-price test cannot tell a live one from a sold one (both look
+    'free'). `itemEndDate` is the reliable signal instead: once it has passed
+    the auction is over. An unknown/missing end date is NOT treated as ended,
+    so a partial response can't hide a live auction.
+    """
+    end = _parse_end_date(item_end_date)
+    return end is not None and end < datetime.now(timezone.utc)
+
+
+def _ended_from_summary(is_auction: bool, price: Optional[float], item_end_date: Any) -> bool:
+    """Ended/sold verdict for a normalized listing (issue #9, auction-aware #11).
+
+    * Fixed-price (incl. buy-it-now + auction while its price is still
+      available): sold when the buy-it-now price dropped to 0.00.
+    * Pure auction (no buy-it-now price): the 0.00 signal is meaningless, so
+      the verdict comes from `itemEndDate` having passed.
+    """
+    if is_auction and price is None:
+        return _is_auction_ended(item_end_date)
+    return _is_ended(price)
 
 
 def _in_price_range(price: Optional[float], watch: Dict[str, Any]) -> bool:
@@ -612,14 +671,29 @@ def _normalize_item(raw: Dict[str, Any], watch_id: str) -> Optional[Dict[str, An
     iid = raw.get("legacyItemId") or raw.get("itemId")
     if not iid:
         return None
-    price = raw.get("price", {}) or {}
-    try:
-        price_val = float(price.get("value") or 0)
-    except (TypeError, ValueError):
-        price_val = 0.0
 
     buying = raw.get("buyingOptions") or []
     is_auction = "AUCTION" in buying
+
+    price = raw.get("price", {}) or {}
+    # Keep the RAW buy-it-now value: None when the summary carries no price
+    # (a pure auction, issue #11 - verified live `price` is absent), 0.0 only
+    # when it explicitly says 0.00 (a sold fixed-price listing).
+    raw_price: Optional[float] = None
+    pv = price.get("value")
+    if pv not in (None, ""):
+        try:
+            raw_price = float(pv)
+        except (TypeError, ValueError):
+            raw_price = None
+    # Stored/displayed buy-it-now price. A *pure* auction has no buy-it-now
+    # price at all (verified live), so keep it None (the UI shows "—" and CSV
+    # leaves the cell empty) instead of a misleading £0.00; a fixed-price
+    # listing that sold shows 0.00, which is its real (sold) price.
+    if is_auction and raw_price is None:
+        price_val = None
+    else:
+        price_val = raw_price if raw_price is not None else 0.0
     # Current auction bid (issue #11): only present on auction listings.
     bid = raw.get("currentBidPrice") or {}
     try:
@@ -682,12 +756,13 @@ def _normalize_item(raw: Dict[str, Any], watch_id: str) -> Optional[Dict[str, An
         "seller_name": seller.get("username", ""),
         "seller_rating": rating,
         "best_offer": "BEST_OFFER" in buying,
-        # Sold/ended flag (issue #9): the Browse response has no per-item
-        # status, so a 0.00 buy-it-now price marks a listing that has already
-        # sold/ended. db.upsert_item keeps these out of the user's results.
-        # (A live auction keeps a positive buy-it-now price, so it is not
-        # flagged - see _is_ended.)
-        "ended": _is_ended(price_val),
+        # Sold/ended flag (issue #9, auction-aware #11): the Browse response
+        # has no per-item status. A fixed-price listing that sold shows a
+        # 0.00 buy-it-now price; a *pure* auction never has one (live or
+        # sold), so for those the itemEndDate decides (see
+        # _ended_from_summary). db.upsert_item keeps ended items out of the
+        # user's results.
+        "ended": _ended_from_summary(is_auction, raw_price, item_end_date),
         "listings_count": 1,
         "watch_id": watch_id,
         "first_seen_at": _now_iso(),
