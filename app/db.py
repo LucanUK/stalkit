@@ -134,22 +134,54 @@ def watch_markets(w: Dict[str, Any]) -> List[str]:
 
     A legacy watch stored only a single `region` (markets = '[]'); treat that
     as a one-element market list so old watches behave exactly as before."""
-    mkts = w.get("markets")
+    mkts = normalize_markets(w.get("markets"))
     if not mkts:
         return [(w.get("region") or "US").upper()]
     return [m for m in mkts if m]
 
 
+def normalize_markets(v: Any) -> List[str]:
+    """Coerce a stored ``markets`` value to a clean list of market codes.
+
+    Tolerates the shapes this field can hold in the wild (issue #16): a JSON
+    list (normal), a raw JSON string like ``"[\"GB\"]"`` (rows written before
+    the field was JSON-serialised, or served by a pre-#13 API), a single
+    bare code string, and ``None``/empty. Anything unrecognised becomes
+    ``[]`` so callers can fall back to the watch's ``region``."""
+    if v is None:
+        return []
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return []
+        if s.startswith("["):
+            try:
+                v = json.loads(s)
+            except (json.JSONDecodeError, TypeError):
+                return []
+        else:
+            v = [s]
+    if not isinstance(v, (list, tuple)):
+        return []
+    return _normalize_markets(v)
+
+
 def _deserialize_watch(row: Dict[str, Any]) -> Dict[str, Any]:
     row = dict(row)
     for f in WATCH_JSON_FIELDS:
+        raw = row.get(f)
+        # markets may be a bare JSON string in older rows (issue #16);
+        # normalise it first so the parse below always sees a real list.
+        if f == "markets":
+            raw = json.dumps(normalize_markets(raw)) if isinstance(raw, str) else raw
         try:
-            row[f] = json.loads(row.get(f) or ("[]" if f in ("hidden_keywords", "markets") else "{}"))
+            row[f] = json.loads(raw or ("[]" if f in ("hidden_keywords", "markets") else "{}"))
         except (json.JSONDecodeError, TypeError):
             row[f] = []
     # Keep the deserialised markets list consistent (legacy '[]' -> [region])
-    if not row.get("markets"):
-        row["markets"] = [(row.get("region") or "US").upper()]
+    row["markets"] = normalize_markets(row.get("markets")) or [
+        (row.get("region") or "US").upper()
+    ]
     return row
 
 
